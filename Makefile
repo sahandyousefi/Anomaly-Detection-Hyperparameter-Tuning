@@ -29,9 +29,20 @@ ifdef FIGURES
 TUNE_ARGS += --figures $(FIGURES)
 endif
 
+SCORE_INPUT ?= $(RAW_DATA)
+ifdef START_STEP
+SCORE_ARGS += --start-step $(START_STEP)
+endif
+ifdef END_STEP
+SCORE_ARGS += --end-step $(END_STEP)
+endif
+ifdef REASONS
+SCORE_ARGS += --max-reasons $(REASONS)
+endif
+
 .DEFAULT_GOAL := help
-.PHONY: help install install-all data data-verify train train-tuned tune evaluate test lint \
-	format check smoke serve docker-build docker-up clean
+.PHONY: help install install-all data data-verify train train-tuned tune evaluate score test \
+	lint format check smoke serve docker-build docker-up clean
 
 help:  ## List the available targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -68,6 +79,11 @@ train-tuned: $(DATA_DEP)  ## Refit with the best parameters found by tune
 evaluate: $(DATA_DEP)  ## Compare model families on the same folds
 	$(CLI) evaluate --config $(CONFIG) --output $(ARTIFACTS)/evaluation $(DATA_ARGS) \
 		$$(test -f $(BEST_PARAMS) && echo --params $(BEST_PARAMS))
+
+score:  ## Score SCORE_INPUT offline with MODEL_ARTIFACT (START_STEP, END_STEP, REASONS)
+	@test -f $(MODEL_ARTIFACT)/manifest.json || { echo "Run make train first"; exit 1; }
+	$(CLI) score --artifact $(MODEL_ARTIFACT) --input $(SCORE_INPUT) --config $(CONFIG) \
+		--output $(ARTIFACTS)/scoring $(SCORE_ARGS)
 
 test:  ## Run the test suite
 	$(PYTHON) -m pytest

@@ -54,3 +54,19 @@ def test_synthetic_runs_skip_the_download() -> None:
 def test_serving_targets() -> None:
     commands = dry_run("docker-build", "IMAGE=scoring:test")
     assert "docker build --tag scoring:test ." in commands
+
+
+def test_score_target_passes_window_options(tmp_path: Path) -> None:
+    artifact = tmp_path / "artifact"
+    artifact.mkdir()
+    (artifact / "manifest.json").write_text("{}")
+    commands = dry_run(
+        "score",
+        f"MODEL_ARTIFACT={artifact}",
+        "SCORE_INPUT=in.csv",
+        "START_STEP=600",
+        "REASONS=3",
+        "ARTIFACTS=out",
+    )
+    assert f"score --artifact {artifact} --input in.csv" in commands
+    assert "--output out/scoring --start-step 600 --max-reasons 3" in commands

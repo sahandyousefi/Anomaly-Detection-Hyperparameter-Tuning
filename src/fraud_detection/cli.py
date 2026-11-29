@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from fraud_detection import __version__, evaluate, train, tune
 from fraud_detection.data import versioning
 from fraud_detection.monitoring import drift
+from fraud_detection.serving import batch
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -52,6 +53,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     drift.add_arguments(drift_parser)
     drift_parser.set_defaults(handler=drift.run_from_args)
+
+    score_parser = commands.add_parser(
+        "score", help="Score a transaction file offline with a model artifact."
+    )
+    batch.add_arguments(score_parser)
+    score_parser.set_defaults(handler=batch.run_from_args)
     return parser
 
 

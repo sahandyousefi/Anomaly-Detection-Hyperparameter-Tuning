@@ -43,7 +43,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |                              # stability.py
 |   |-- monitoring/                # drift.py
 |   |-- tracking/                  # mlflow_run.py, pyfunc_model.py
-|   |-- serving/                   # artifact.py, api.py, schemas.py
+|   |-- serving/                   # artifact.py, api.py, schemas.py, batch.py
 |-- tests/
 |-- .dockerignore
 |-- Dockerfile
@@ -90,7 +90,6 @@ These issues drive Phase 1 and must be fixed before any new results are reported
 
 ## Phase 7: Serving and monitoring
 
-- [ ] Batch scoring script for offline evaluation
 
 ## Phase 8: Documentation
 
@@ -161,3 +160,4 @@ Completed items are moved here with the date.
 - [x] 2026-11-28: API tests with the FastAPI test client
 - [x] 2026-11-28: Dockerfile and `docker-compose.yml`
 - [x] 2026-11-28: Data drift and score drift monitoring (PSI and KS) with a report script
+- [x] 2026-11-29: Batch scoring script for offline evaluation
