@@ -12,6 +12,8 @@ NOTEBOOKS = sorted(
     for path in (REPO_ROOT / "notebooks").glob("*.ipynb")
     if not path.name.startswith("00_")
 )
+# The modelling notebook needs enough frauds in each fold to rank and calibrate
+SYNTHETIC_ROWS = {"02_modeling_walkthrough.ipynb": 60_000}
 
 
 def code_cells(path: Path) -> list[str]:
@@ -38,7 +40,8 @@ def test_notebook_runs_on_synthetic_data(path: Path, monkeypatch) -> None:
     import matplotlib.pyplot as plt
 
     monkeypatch.chdir(REPO_ROOT)
-    monkeypatch.setenv("FRAUD_DETECTION_SYNTHETIC_ROWS", "20000")
+    rows = SYNTHETIC_ROWS.get(path.name, 20_000)
+    monkeypatch.setenv("FRAUD_DETECTION_SYNTHETIC_ROWS", str(rows))
     namespace: dict[str, object] = {"__name__": "__notebook__"}
     try:
         for i, source in enumerate(code_cells(path)):

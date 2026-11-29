@@ -93,7 +93,6 @@ These issues drive Phase 1 and must be fixed before any new results are reported
 
 ## Phase 8: Documentation
 
-- [ ] Rewrite the notebook as a clean walkthrough that imports from the package, part 2: `notebooks/02_modeling_walkthrough.ipynb` (split, training, threshold selection, evaluation, and explanations through the package API)
 - [ ] Model card covering intended use, data, metrics, limitations, and fairness notes
 - [ ] Architecture diagram for the pipeline
 - [ ] Rewrite README with corrected methodology and results from actual runs on PaySim
@@ -162,3 +161,4 @@ Completed items are moved here with the date.
 - [x] 2026-11-29: Batch scoring script for offline evaluation
 - [x] 2026-11-29: `docs/methodology.md`: formal problem statement, notation, evaluation protocol, and references to the PaySim, XGBoost, SHAP, Optuna, Isolation Forest, and focal loss papers
 - [x] 2026-11-29: Rewrite the notebook as a clean walkthrough that imports from the package, part 1: `notebooks/01_exploratory_analysis.ipynb` (class balance, fraud by type and time, amounts, account recurrence, balance fields, fold sizes), executed in the test suite on synthetic data
+- [x] 2026-11-29: Rewrite the notebook as a clean walkthrough that imports from the package, part 2: `notebooks/02_modeling_walkthrough.ipynb` (split, training, threshold selection, evaluation, and explanations through the package API)
