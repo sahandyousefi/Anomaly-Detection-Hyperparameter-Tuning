@@ -93,7 +93,6 @@ These issues drive Phase 1 and must be fixed before any new results are reported
 
 ## Phase 8: Documentation
 
-- [ ] `docs/methodology.md`: formal problem statement, notation, evaluation protocol, and references to the PaySim, XGBoost, SHAP, Optuna, Isolation Forest, and focal loss papers
 - [ ] Rewrite the notebook as a clean walkthrough that imports from the package
 - [ ] Model card covering intended use, data, metrics, limitations, and fairness notes
 - [ ] Architecture diagram for the pipeline
@@ -161,3 +160,4 @@ Completed items are moved here with the date.
 - [x] 2026-11-28: Dockerfile and `docker-compose.yml`
 - [x] 2026-11-28: Data drift and score drift monitoring (PSI and KS) with a report script
 - [x] 2026-11-29: Batch scoring script for offline evaluation
+- [x] 2026-11-29: `docs/methodology.md`: formal problem statement, notation, evaluation protocol, and references to the PaySim, XGBoost, SHAP, Optuna, Isolation Forest, and focal loss papers

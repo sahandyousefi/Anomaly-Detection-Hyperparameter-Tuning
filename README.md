@@ -41,6 +41,8 @@ Balance columns were dropped due to high collinearity and noise. `isFlaggedFraud
 
 ## Methodology
 
+The corrected protocol of the refactored package (point-in-time features, chronological split, validation-only threshold selection, and nested tuning) is specified in [docs/methodology.md](docs/methodology.md). The subsections below describe the original notebook analysis and will be replaced once results from a full PaySim run are available.
+
 ### 1. Data Preprocessing
 
 - Verified null values and duplicates — dataset was clean with no missing entries

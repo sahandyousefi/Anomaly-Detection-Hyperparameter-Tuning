@@ -1,0 +1,251 @@
+# Methodology
+
+This document states the prediction problem, the notation used across the package, and the protocol by which models are built, tuned, thresholded, and evaluated. Module docstrings in `src/fraud_detection/` give the implementation details; this document describes the design and the reasons for it.
+
+## 1. Problem statement
+
+Let $\mathcal{D} = \{(x_i, y_i, \tau_i)\}_{i=1}^{n}$ be a transaction log, where $x_i$ is the record of transaction $i$ (type, amount, originator and destination account, balances), $y_i \in \{0, 1\}$ is the fraud label, and $\tau_i \in \{1, \dots, T\}$ is the hourly step at which the transaction occurs. The task is to learn a scoring function $s : \mathcal{X} \to \mathbb{R}$, with higher values meaning more likely fraud, and a decision threshold $t$, such that the alert rule
+
+$$
+\hat{y}(x) = \mathbf{1}\{ s(x) \ge t \}
+$$
+
+minimises the expected misclassification cost on transactions that occur after the training period.
+
+Two properties of the data shape the protocol.
+
+1. **Rarity.** The fraud prevalence $\pi = P(Y = 1)$ is of the order of $10^{-3}$. Metrics and thresholds are therefore computed at the observed prevalence, never on a rebalanced sample.
+2. **Time order.** A deployed model scores transactions that happen after the data it was trained on. Every feature, split, tuning fold, and evaluation respects this order.
+
+### Notation
+
+| Symbol | Meaning |
+|---|---|
+| $\tau_i$ | Hourly step of transaction $i$ |
+| $u(i)$ | Account of transaction $i$ in a given role (originator or destination) |
+| $a_i$ | Transaction amount |
+| $\pi$ | Fraud prevalence of a fold |
+| $s(x)$ | Fraud score; a probability only after calibration |
+| $t$ | Decision threshold |
+| $TP(t), FP(t), FN(t)$ | Confusion counts of the rule $s(x) \ge t$ |
+| $c_{FP}, c_{FN}$ | Unit costs of a false alert and of a missed fraud |
+| $\theta$ | Hyperparameters of a model family |
+
+## 2. Data
+
+PaySim (Lopez-Rojas et al., 2016) is an agent-based simulation of a mobile money service, calibrated on aggregated logs of a real operator. The public release covers steps 1 to 743 (about 31 days) and 6,362,620 transactions, of which 8,213 are labelled fraudulent. Fraud occurs only in `TRANSFER` and `CASH_OUT` transactions: a compromised account transfers its balance to a mule account, which then cashes it out. The column `isFlaggedFraud` is the output of the simulator's own rule (transfers above 200,000) and fires on 16 rows; it is kept out of the features and used only as a baseline.
+
+The raw file is not stored in the repository. Its SHA-256 digest is pinned in a committed manifest (`fraud-detection data pin`), and every run on the real file records the digest with its results, so a reported number can be traced to the bytes it was computed from. Tests and CI use a synthetic generator (`fraud_detection.data.synthetic.generate_paysim_like`) that reproduces the schema and the transfer-then-cash-out mechanism, not the distributions of the release.
+
+## 3. Corrections to the original analysis
+
+The exploratory notebook (`notebooks/00_original_exploration.ipynb`) is kept as a record. Its results are not comparable with those of this package, because of the following defects:
+
+- engineered features were added after undersampling and never reached the model;
+- the type flags were computed after label encoding and were constant;
+- per-account aggregates were computed on the full log, so training rows saw test-period information;
+- the split was random, although `step` is a time index;
+- metrics were reported on an undersampled test set, which inflates precision;
+- the threshold of 0.15 was set by hand, and no hyperparameter search was run.
+
+Each item is addressed by a section below.
+
+## 4. Feature construction
+
+All features are either row-level or point-in-time, and none uses labels. They are therefore built once on the full chronological log and the table is split afterwards; a row in a later fold sees exactly the history that would have been available when it was scored.
+
+**Row-level features.** Indicators of the two fraud-bearing types, built from the raw type strings; hour of day $h_i = (\tau_i - 1) \bmod 24$ with the cyclic encoding $(\sin 2\pi h_i / 24, \cos 2\pi h_i / 24)$; a merchant-destination flag; $\log(1 + a_i)$; and an ordinal amount bin with fixed edges, one of which is the 200,000 limit of the simulator rule.
+
+**Point-in-time account aggregates.** For transaction $i$ and an account role, let
+
+$$
+P(i) = \{ j : u(j) = u(i),\ \tau_j < \tau_i \}
+$$
+
+be the earlier transactions of the same account. The features are $|P(i)|$, the mean and population standard deviation of $\{a_j\}_{j \in P(i)}$, and $\tau_i - \max_{j \in P(i)} \tau_j$, each missing when $P(i)$ is empty, plus the ratio of $a_i$ to the originator's prior mean. The inequality is strict: transactions in the same step are excluded because PaySim records no order within an hour, and the transfer and cash-out of one fraud event share a step.
+
+**Balance reconciliation residuals.** With $s_i = -1$ for `CASH_IN` and $s_i = 1$ otherwise,
+
+$$
+e^{orig}_i = b^{new}_{orig,i} - (b^{old}_{orig,i} - s_i a_i), \qquad
+e^{dest}_i = b^{new}_{dest,i} - (b^{old}_{dest,i} + s_i a_i).
+$$
+
+A consistent ledger gives zero on both sides. These residuals separate fraud very well in PaySim, largely because the simulator often records zero destination balances for fraudulent transfers. They are switched by `features.balance_features` so that their contribution can be measured by ablation and reported separately; a model that depends on them describes the simulator more than fraud behaviour.
+
+**Account histories.** With `features.history_length` $L > 0$, the $L$ most recent earlier transactions of each account (same strict inequality on $\tau$) are appended as lag columns. They are the input of the GRU model and can be used by tree models as ordinary features.
+
+## 5. Chronological split
+
+The step range $[\tau_{min}, \tau_{max}]$ is cut into training, validation, and test periods of 70, 15, and 15 percent of the distinct steps, in that order, with an optional embargo of `gap_steps` between periods. Fractions refer to steps, not rows; PaySim activity is concentrated early in the month, so row shares differ from step shares.
+
+The validation period has two roles, both low-dimensional: the early-stopping round of iterative learners and the decision threshold. The test period is scored once, after every choice has been made.
+
+## 6. Class imbalance
+
+Rebalancing is applied to the training fold only, after the split and after feature construction. The validation and test folds keep the observed prevalence, so that PR-AUC, precision, and cost refer to the class ratio the model will face. Three methods are available, compared on the validation fold with everything else held fixed:
+
+- random undersampling of negatives to a target ratio $r = n_{pos} / n_{neg}$;
+- SMOTE (Chawla et al., 2002) to the same ratio;
+- class weighting with $w_{pos} = r \, n_{neg} / n_{pos}$, passed to the boosters as `scale_pos_weight`.
+
+Rebalancing with effective positive weight $w$ multiplies the predicted odds by $w$. Where probabilities are needed, the prior-shift correction $p = p_w / (p_w + w(1 - p_w))$ (Dal Pozzolo et al., 2015) or a post-hoc calibrator (Section 9) restores them.
+
+## 7. Model families
+
+Every family is fitted through one interface, `fit(train, X_validation, y_validation, params, seed)`, and exposes `predict_scores(X)`. Thresholding, evaluation, and explanation code depend only on this interface.
+
+| Family | Models | Labels used for fitting |
+|---|---|---|
+| Rule baselines | `isFlaggedFraud`; transfers above 200,000 | None |
+| Linear baseline | L2-regularised logistic regression with median imputation and missingness indicators | Yes |
+| Gradient boosting | XGBoost (Chen and Guestrin, 2016), LightGBM (Ke et al., 2017), CatBoost (Prokhorenkova et al., 2018), early-stopped on validation PR-AUC | Yes |
+| Outlier detection | Isolation Forest (Liu et al., 2008), Local Outlier Factor in novelty mode (Breunig et al., 2000) | Legitimate rows only |
+| Reconstruction | Tabular autoencoder; variational autoencoder (Kingma and Welling, 2014) with $\beta$-weighted KL term (Higgins et al., 2017) | Legitimate rows only |
+| Neural classifiers | Multilayer perceptron with focal loss (Lin et al., 2017); GRU over account histories (Cho et al., 2014) | Yes |
+| Hybrid | Booster on the features plus the cross-fitted autoencoder reconstruction error | Yes |
+
+The focal loss replaces the cross-entropy term by $-\alpha_y (1 - p_y)^{\gamma} \log p_y$, which down-weights rows the network already classifies with confidence; in fraud data these are mostly easy legitimate transactions.
+
+Unsupervised detectors report the empirical CDF of their raw anomaly score under the legitimate training rows, $s(x) = \hat{F}_0(a(x))$. Ranking metrics and validation-chosen thresholds are invariant to this monotone map, so all families are compared on the same footing.
+
+In the hybrid model, the reconstruction error of each training row comes from an autoencoder fitted on legitimate rows of the other chronological blocks of the training period (cross-fitting). Without it, in-sample errors of legitimate training rows would be systematically lower than those of later rows, and the booster would learn an inflated contrast.
+
+## 8. Hyperparameter optimisation
+
+Hyperparameters are chosen with Optuna (Akiba et al., 2019) and the tree-structured Parzen estimator (Bergstra et al., 2011), on the training and validation periods only. This tuning period is cut into $K + 1$ consecutive step blocks; fold $k$ trains on blocks $1, \dots, k$ and is scored on block $k + 1$. The objective is the mean fold average precision
+
+$$
+J(\theta) = \frac{1}{K} \sum_{k=1}^{K} \mathrm{AP}\big(y^{(k+1)}, \hat{s}^{(k)}_\theta\big).
+$$
+
+Rebalancing happens inside each fold on its training window. A median pruner stops a trial after fold $k$ when its running mean falls below the median of earlier trials at the same fold. The number of boosting rounds is set by early stopping and is not part of $\theta$.
+
+$J(\hat{\theta})$ at the best trial is an optimistically biased estimate of performance, since it is a maximum over many noisy estimates computed on the blocks that drove the search (Varma and Simon, 2006; Cawley and Talbot, 2010). The nested procedure in `fraud_detection.tuning.nested_cv` treats the search as part of the estimator: each outer fold runs an independent search on its own tuning window and scores the next block once. The difference between the inner objective and the outer score estimates the optimism of the search.
+
+## 9. Evaluation protocol
+
+### Ranking
+
+PR-AUC, estimated by average precision
+
+$$
+\mathrm{AP} = \sum_k (R_k - R_{k-1}) P_k,
+$$
+
+is the primary metric. At prevalences near $10^{-3}$, ROC-AUC is dominated by the large number of easy negatives and says little about the top of the ranking, where alerts are raised (Saito and Rehmsmeier, 2015). The step-wise estimator is used instead of the trapezoidal area, which overstates the area in precision-recall space (Davis and Goadrich, 2006). A random scorer has expected AP equal to $\pi$, which is reported alongside. Recall at fixed precision and precision at fixed recall describe specific operating points.
+
+### Cost and thresholds
+
+The cost of the rule $s(x) \ge t$ on a fold is
+
+$$
+C(t) = c_{FN} \, FN(t) + c_{FP} \, FP(t),
+$$
+
+normalised by the cheaper trivial policy, $\min(c_{FN} P, c_{FP} N)$, so that a value below 1 means the model is better than both flagging nothing and flagging everything. The default configuration uses $c_{FP} = 1$ and $c_{FN} = 25$, i.e. a missed fraud costs as much as 25 reviews of legitimate transactions. Under a calibrated score the Bayes-optimal threshold is $t^\ast = c_{FP} / (c_{FP} + c_{FN})$ (Elkan, 2001); because scores are generally not calibrated, the threshold is instead chosen empirically on the validation fold:
+
+- `cost`: $t^\ast = \arg\min_t C_{val}(t)$ over all distinct validation scores and $t = \infty$, keeping the highest threshold among ties;
+- `target_recall`: the highest threshold with validation recall at least $r^\ast$, which is the one with the fewest false positives that meets the requirement.
+
+The test fold is then scored once at $t^\ast$. Both strategies assume that the score distribution and prevalence of the test period resemble those of the validation period; drift moves the realised cost and recall away from their validation values.
+
+### Calibration
+
+Platt scaling (Platt, 1999) and isotonic regression (Zadrozny and Elkan, 2002) are fitted on held-out scores. Calibration is assessed with the Brier score (Brier, 1950), its skill relative to the constant prediction $\pi$, and reliability curves.
+
+### Model comparison
+
+All candidates are fitted on the same folds with the same protocol and sorted by validation PR-AUC. Test columns are reported for information and are not used to select a model.
+
+## 10. Explanations
+
+For the boosted models, exact TreeSHAP values (Lundberg and Lee, 2017; Lundberg et al., 2020) are computed in log-odds space, where they are additive, $f(x) = \phi_0 + \sum_j \phi_j(x)$. Other families use the model-agnostic permutation estimator on the probability scale; the two scales are not comparable.
+
+Global importance is $I_j = n^{-1} \sum_k |\phi_j(x_k)|$. It measures how much a feature moves the output, which is a different question from whether it improves ranking on held-out data; permutation importance on PR-AUC (Breiman, 2001; Fisher et al., 2019) answers the second, and the two rankings are compared with Spearman's $\rho$, Kendall's $\tau_b$, and top-$k$ overlap. Stability of the SHAP ranking is measured across seeds and across expanding time folds.
+
+Each alert carries up to $k$ reason codes. Features are grouped (for example, the three encodings of the hour), the group contribution is $\psi_r(x) = \sum_{j \in G_r} \phi_j(x)$ by additivity, and the groups with the largest positive $\psi_r$ are rendered as fixed codes with a sentence filled from the transaction's values. The codes describe what the model responded to, not why a transaction is fraudulent.
+
+## 11. Serving and monitoring
+
+A training run writes a self-contained artifact: the model, an ordered feature schema whose version is a digest of its content, and a manifest with the model digest and the validation threshold. The HTTP service and the offline `score` command both rebuild features from raw transactions with the same code as training and refuse inputs that do not satisfy the schema. Offline scoring of a window uses earlier rows of the file as account history, so point-in-time features match those of training.
+
+Drift between a reference and a current period is measured per feature and for the score with the population stability index over $B$ reference-quantile bins,
+
+$$
+\mathrm{PSI} = \sum_{b=1}^{B} (a_b - e_b) \ln \frac{a_b}{e_b},
+$$
+
+with missing values as their own bin (Siddiqi, 2006), and with the two-sample Kolmogorov-Smirnov statistic $D = \sup_x |F_{ref}(x) - F_{cur}(x)|$ (Massey, 1951). The thresholds 0.1 and 0.25 on PSI are conventions, not tests. At PaySim sample sizes almost any difference in $D$ is significant, so $D$ itself is the quantity to monitor.
+
+## 12. Assumptions and limitations
+
+- **Simulated data.** PaySim is calibrated on real aggregates, but its fraud mechanism is a single scripted pattern. Performance on PaySim is an upper bound on what the same pipeline would achieve on real transactions, where fraud is adaptive and heterogeneous.
+- **Simulator artifacts.** The balance residuals carry much of the signal and partly reflect how the simulator records balances. Results on PaySim should be read together with the ablation that disables them.
+- **Short horizon.** Thirty days of data leave a test period of a few days, so test metrics have wide sampling variation and the effect of seasonality cannot be studied.
+- **Label timing.** Labels are assumed to be known for the full training period. In practice fraud labels arrive with delay, which shortens the usable training window.
+- **Constant costs.** $c_{FN}$ does not depend on the amount; an amount-weighted cost would change the optimal threshold and the ranking of models.
+- **Account history in scoring.** Point-in-time features need the earlier transactions of each account. A scoring process without that history computes different features from those seen in training.
+- **Independence of folds.** The embargo between periods is optional and short-range dependence (the same mule account across the boundary) is not otherwise modelled.
+
+## 13. Results
+
+Results to be filled from a full PaySim run. Numbers produced with `--synthetic-rows` come from the synthetic generator and are not estimates of performance on PaySim.
+
+## References
+
+Akiba, T., Sano, S., Yanase, T., Ohta, T., and Koyama, M. (2019). Optuna: A next-generation hyperparameter optimization framework. *Proceedings of the 25th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 2623-2631.
+
+Bergstra, J., Bardenet, R., Bengio, Y., and Kegl, B. (2011). Algorithms for hyper-parameter optimization. *Advances in Neural Information Processing Systems 24*.
+
+Breiman, L. (2001). Random forests. *Machine Learning*, 45(1), 5-32.
+
+Breunig, M. M., Kriegel, H.-P., Ng, R. T., and Sander, J. (2000). LOF: Identifying density-based local outliers. *Proceedings of the 2000 ACM SIGMOD International Conference on Management of Data*, 93-104.
+
+Brier, G. W. (1950). Verification of forecasts expressed in terms of probability. *Monthly Weather Review*, 78(1), 1-3.
+
+Cawley, G. C., and Talbot, N. L. C. (2010). On over-fitting in model selection and subsequent selection bias in performance evaluation. *Journal of Machine Learning Research*, 11, 2079-2107.
+
+Chawla, N. V., Bowyer, K. W., Hall, L. O., and Kegelmeyer, W. P. (2002). SMOTE: Synthetic minority over-sampling technique. *Journal of Artificial Intelligence Research*, 16, 321-357.
+
+Chen, T., and Guestrin, C. (2016). XGBoost: A scalable tree boosting system. *Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 785-794.
+
+Cho, K., van Merrienboer, B., Gulcehre, C., Bahdanau, D., Bougares, F., Schwenk, H., and Bengio, Y. (2014). Learning phrase representations using RNN encoder-decoder for statistical machine translation. *Proceedings of EMNLP 2014*, 1724-1734.
+
+Dal Pozzolo, A., Caelen, O., Johnson, R. A., and Bontempi, G. (2015). Calibrating probability with undersampling for unbalanced classification. *IEEE Symposium Series on Computational Intelligence*, 159-166.
+
+Davis, J., and Goadrich, M. (2006). The relationship between precision-recall and ROC curves. *Proceedings of the 23rd International Conference on Machine Learning*, 233-240.
+
+Elkan, C. (2001). The foundations of cost-sensitive learning. *Proceedings of the 17th International Joint Conference on Artificial Intelligence*, 973-978.
+
+Fisher, A., Rudin, C., and Dominici, F. (2019). All models are wrong, but many are useful: Learning a variable's importance by studying an entire class of prediction models simultaneously. *Journal of Machine Learning Research*, 20(177), 1-81.
+
+Higgins, I., Matthey, L., Pal, A., Burgess, C., Glorot, X., Botvinick, M., Mohamed, S., and Lerchner, A. (2017). beta-VAE: Learning basic visual concepts with a constrained variational framework. *International Conference on Learning Representations*.
+
+Ke, G., Meng, Q., Finley, T., Wang, T., Chen, W., Ma, W., Ye, Q., and Liu, T.-Y. (2017). LightGBM: A highly efficient gradient boosting decision tree. *Advances in Neural Information Processing Systems 30*.
+
+Kingma, D. P., and Welling, M. (2014). Auto-encoding variational Bayes. *International Conference on Learning Representations*.
+
+Lin, T.-Y., Goyal, P., Girshick, R., He, K., and Dollar, P. (2017). Focal loss for dense object detection. *Proceedings of the IEEE International Conference on Computer Vision*, 2980-2988.
+
+Liu, F. T., Ting, K. M., and Zhou, Z.-H. (2008). Isolation forest. *Proceedings of the 8th IEEE International Conference on Data Mining*, 413-422.
+
+Lopez-Rojas, E. A., Elmir, A., and Axelsson, S. (2016). PaySim: A financial mobile money simulator for fraud detection. *Proceedings of the 28th European Modeling and Simulation Symposium*, 249-255.
+
+Lundberg, S. M., and Lee, S.-I. (2017). A unified approach to interpreting model predictions. *Advances in Neural Information Processing Systems 30*.
+
+Lundberg, S. M., Erion, G., Chen, H., DeGrave, A., Prutkin, J. M., Nair, B., Katz, R., Himmelfarb, J., Bansal, N., and Lee, S.-I. (2020). From local explanations to global understanding with explainable AI for trees. *Nature Machine Intelligence*, 2, 56-67.
+
+Massey, F. J. (1951). The Kolmogorov-Smirnov test for goodness of fit. *Journal of the American Statistical Association*, 46(253), 68-78.
+
+Platt, J. (1999). Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods. In *Advances in Large Margin Classifiers*, MIT Press, 61-74.
+
+Prokhorenkova, L., Gusev, G., Vorobev, A., Dorogush, A. V., and Gulin, A. (2018). CatBoost: Unbiased boosting with categorical features. *Advances in Neural Information Processing Systems 31*.
+
+Saito, T., and Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLoS ONE*, 10(3), e0118432.
+
+Siddiqi, N. (2006). *Credit Risk Scorecards: Developing and Implementing Intelligent Credit Scoring*. Wiley.
+
+Varma, S., and Simon, R. (2006). Bias in error estimation when using cross-validation for model selection. *BMC Bioinformatics*, 7, 91.
+
+Zadrozny, B., and Elkan, C. (2002). Transforming classifier scores into accurate multiclass probability estimates. *Proceedings of the 8th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 694-699.
