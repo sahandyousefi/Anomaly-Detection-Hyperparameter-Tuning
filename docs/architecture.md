@@ -1,0 +1,106 @@
+# Architecture
+
+This document describes how data moves through the package, from the raw PaySim log to a scored alert, and which module owns each stage. The statistical design behind each stage (why features are point-in-time, why thresholds come from validation) is in [methodology.md](methodology.md).
+
+## Pipeline
+
+```mermaid
+flowchart TD
+    raw[("Raw log<br/>data/raw/*.csv")]
+    synth["Synthetic generator<br/>data/synthetic.py"]
+    pin["Content hash pin<br/>data/versioning.py"]
+    load["Schema-validated load<br/>data/load.py"]
+    feats["Point-in-time features<br/>features/build.py, features/sequence.py"]
+    split["Chronological split on step<br/>data/split.py"]
+    resample["Rebalance training fold only<br/>data/resample.py"]
+    tune["Optuna search, time-series folds<br/>tuning/, tune.py"]
+    fit["Fit model family<br/>models/"]
+    thr["Threshold on validation<br/>evaluation/thresholds.py"]
+    test["Single test evaluation<br/>evaluation/metrics.py"]
+    cmp["Model comparison<br/>evaluate.py"]
+    explain["SHAP, reason codes<br/>explain/"]
+    art[("Scoring artifact<br/>model, feature schema, manifest")]
+    track[("MLflow run<br/>tracking/")]
+    api["HTTP scoring service<br/>serving/api.py"]
+    batch["Offline batch scoring<br/>serving/batch.py"]
+    drift["PSI and KS drift report<br/>monitoring/drift.py"]
+
+    raw --> pin
+    raw --> load
+    synth --> feats
+    load --> feats
+    feats --> split
+    split -->|train| resample
+    split -->|train + validation| tune
+    tune -->|best_params.yaml| fit
+    resample --> fit
+    split -->|validation| fit
+    fit --> thr
+    split -->|validation| thr
+    thr --> test
+    split -->|test| test
+    fit --> cmp
+    fit --> explain
+    thr --> art
+    test --> track
+    art --> api
+    art --> batch
+    art --> drift
+    explain --> api
+    explain --> batch
+```
+
+Arrows show data dependencies, and edge labels name the period or file that is passed on. The test period enters only at the evaluation step, after the model, its hyperparameters, and its threshold are fixed.
+
+## Stages
+
+| Stage | Module | Input | Output |
+|---|---|---|---|
+| Data pinning | `data.versioning` | Raw CSV | `data/<stem>.manifest.json` with SHA-256, size, row and column counts |
+| Loading | `data.load` | Raw CSV | Typed `DataFrame` with validated columns |
+| Synthetic data | `data.synthetic` | Row count, seed | PaySim-shaped `DataFrame` for tests and CI |
+| Feature construction | `features.build`, `features.sequence` | Full chronological log | Row-level, point-in-time, balance, and history columns |
+| Split | `data.split` | Feature table | Train, validation, and test periods by `step` |
+| Rebalancing | `data.resample` | Training period | Undersampled, SMOTE, or weighted training fold |
+| Tuning | `tuning.optuna_search`, `tuning.nested_cv`, `tune` | Training and validation periods | Optuna study, `best_params.yaml`, study figures |
+| Model fitting | `models.*` behind `models.base.FraudModel` | Rebalanced training fold, validation fold | Fitted model exposing `predict_scores` |
+| Thresholding | `evaluation.thresholds` | Validation scores and labels | Threshold $t^\ast$ by cost or target recall |
+| Evaluation | `evaluation.metrics`, `evaluation.calibration` | Test scores, $t^\ast$ | PR-AUC, ROC-AUC, cost, confusion counts, Brier score |
+| Comparison | `evaluation.model_comparison`, `evaluate` | Candidate families | Table sorted by validation PR-AUC |
+| Explanation | `explain.*` | Fitted model, feature rows | SHAP values, reason codes, importance and stability reports |
+| Packaging | `serving.artifact` | Model, features, $t^\ast$ | `model.pkl`, `feature_schema.json`, `manifest.json` |
+| Tracking | `tracking.mlflow_run`, `tracking.pyfunc_model` | Run outputs | MLflow parameters, metrics, artifacts, pyfunc model |
+| Online scoring | `serving.api`, `serving.schemas` | JSON transactions with history | Score, alert, reason codes |
+| Offline scoring | `serving.batch` | CSV window and earlier history | Scored CSV and labelled-batch metrics |
+| Monitoring | `monitoring.drift` | Reference and current periods | Per-feature and score PSI and KS |
+
+## Command-line entry points
+
+The console script `fraud-detection` (`fraud_detection.cli`) exposes one subcommand per stage that a user runs directly. Each reads the same configuration file, so a change in `configs/default.yaml` applies to every stage.
+
+| Command | Purpose | Main outputs |
+|---|---|---|
+| `data pin`, `data verify` | Record or check the content hash of the raw file | Manifest in `data/` (tracked, unlike `data/raw/`) |
+| `tune` | Hyperparameter search on the tuning period | `best_params.yaml`, study database, figures |
+| `train` | Fit, threshold, and evaluate one model | `metrics.json`, `split_summary.csv`, `artifact/` |
+| `evaluate` | Compare model families on identical folds | Comparison table (CSV and Markdown) |
+| `score` | Score a file offline with a saved artifact | Scored rows, summary, optional metrics |
+| `drift` | Compare feature and score distributions between periods | Drift table (CSV and Markdown) |
+
+The `Makefile` chains these commands (`make tune train-tuned evaluate`) and runs the same chain on synthetic data in CI (`make smoke`).
+
+## Design decisions
+
+**One feature path for training and scoring.** The HTTP service and the `score` command call the same feature builder as training, on raw transactions plus the account history that precedes them. The artifact stores the ordered feature list and dtypes, and its version is a digest of that content; a request whose features do not match is rejected rather than coerced. This removes the most common source of training and serving skew in tabular models.
+
+**A single model interface.** Every family implements `fit(train, X_validation, y_validation, params, seed)` and `predict_scores(X)`. Thresholding, evaluation, explanation, tuning, and packaging depend only on this interface, so a new family needs one module and an entry in `models.base.MODEL_REGISTRY`.
+
+**Optional dependencies by stage.** The core install covers data, features, XGBoost, evaluation, and SHAP. LightGBM and CatBoost (`gbm`), Optuna (`tune`), PyTorch (`dl`), MLflow (`track`), and FastAPI (`serve`) are extras. Modules import them lazily and tests skip when they are absent, which keeps the CI install small.
+
+**Provenance in every output.** A training run writes the model parameters, rebalancing settings, seed, package version, library versions, and the SHA-256 of the raw file into `metrics.json`, and the seed, package version, and data hash into the artifact manifest. Runs on generated data are marked `synthetic_data: true`, so their numbers cannot be mistaken for PaySim results.
+
+## Limitations
+
+- Point-in-time features require the earlier transactions of each account at scoring time. The service receives that history in the request; it does not keep account state between requests.
+- Feature construction runs in memory with pandas. The full PaySim log (6.36 million rows) fits on a workstation, but a larger log would need a chunked or out-of-core implementation of the account aggregates.
+- The artifact is a pickled model. It is portable only across compatible versions of the model library; `metrics.json` records the versions used in training, but loading does not check them.
