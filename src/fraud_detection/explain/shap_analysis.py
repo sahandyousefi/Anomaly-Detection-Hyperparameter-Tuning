@@ -68,14 +68,14 @@ DEFAULT_BACKGROUND_ROWS = 200
 
 @dataclass(frozen=True)
 class ShapExplanation:
-    """SHAP values of a set of rows.
+    r"""SHAP values of a set of rows.
 
     Attributes
     ----------
     values
         Array of shape ``(n_rows, n_features)``.
     base_value
-        Expected model output :math:`\\phi_0`, in the same space as ``values``.
+        Expected model output :math:`\phi_0`, in the same space as ``values``.
     data
         The explained rows, with the model's feature columns.
     output

@@ -115,7 +115,7 @@ def account_history(
     length: int,
     time_column: str = "step",
 ) -> pd.DataFrame:
-    """History columns of one account role.
+    r"""History columns of one account role.
 
     Parameters
     ----------
@@ -135,7 +135,7 @@ def account_history(
     -------
     pandas.DataFrame
         Aligned with ``df.index``, columns ``<role>_hist<k>_<feature>`` for
-        :math:`k = 1, \\dots, L` and every feature in
+        :math:`k = 1, \dots, L` and every feature in
         :data:`HISTORY_ELEMENT_FEATURES`.
     """
     if length < 1:

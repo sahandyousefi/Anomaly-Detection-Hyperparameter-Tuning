@@ -115,16 +115,16 @@ def permutation_importance(
 
 @dataclass(frozen=True)
 class RankAgreement:
-    """Agreement between two importance rankings.
+    r"""Agreement between two importance rankings.
 
     Attributes
     ----------
     spearman
         Spearman rank correlation of the importance values.
     kendall
-        Kendall's :math:`\\tau_b`, which handles tied importances.
+        Kendall's :math:`\tau_b`, which handles tied importances.
     top_k_jaccard
-        :math:`|A_k \\cap B_k| / |A_k \\cup B_k|` for the top-:math:`k` sets.
+        :math:`|A_k \cap B_k| / |A_k \cup B_k|` for the top-:math:`k` sets.
     k
         Size of the top sets.
     """

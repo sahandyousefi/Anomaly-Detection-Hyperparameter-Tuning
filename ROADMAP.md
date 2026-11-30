@@ -51,6 +51,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |-- docker-compose.yml
 |-- Makefile
 |-- pyproject.toml
+|-- CONTRIBUTING.md
 |-- LICENSE
 |-- README.md
 |-- ROADMAP.md
@@ -94,7 +95,6 @@ These issues drive Phase 1 and must be fixed before any new results are reported
 
 ## Phase 8: Documentation
 
-- [ ] `CONTRIBUTING.md` and docstrings for the public API
 
 ## Requires the PaySim file
 
@@ -169,3 +169,4 @@ Completed items are moved here with the date.
 - [x] 2026-11-29: Model card covering intended use, data, metrics, limitations, and fairness notes
 - [x] 2026-11-30: Architecture diagram for the pipeline
 - [x] 2026-11-30: Rewrite README with corrected methodology; real-data results are placeholders until a full PaySim run (tracked under Requires the PaySim file)
+- [x] 2026-11-30: `CONTRIBUTING.md` and docstrings for the public API

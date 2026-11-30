@@ -33,14 +33,14 @@ NEGATIVE_COLOR = "#4c72b0"
 def select_flagged(
     scores: np.ndarray, threshold: float, max_rows: int | None = None
 ) -> np.ndarray:
-    """Positions of rows at or above the threshold, highest score first.
+    r"""Positions of rows at or above the threshold, highest score first.
 
     Parameters
     ----------
     scores
         Model scores.
     threshold
-        Decision threshold :math:`\\tau`, chosen on the validation fold.
+        Decision threshold :math:`\tau`, chosen on the validation fold.
     max_rows
         Keep only the highest-scoring rows; ``None`` keeps all.
 

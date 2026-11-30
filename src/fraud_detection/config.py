@@ -20,6 +20,8 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class PathsConfig:
+    """Input and output locations, relative to the working directory."""
+
     raw_data: Path
     artifacts: Path
     figures: Path
@@ -27,6 +29,13 @@ class PathsConfig:
 
 @dataclass(frozen=True)
 class DataConfig:
+    """Column roles of the transaction log.
+
+    ``id_columns`` are account identifiers used to build point-in-time
+    aggregates and never passed to a model; ``drop_columns`` are removed
+    before feature construction.
+    """
+
     target: str
     time_column: str
     id_columns: tuple[str, ...] = ()
@@ -55,6 +64,11 @@ class FeaturesConfig:
 
 @dataclass(frozen=True)
 class SplitConfig:
+    """Fractions of the distinct ``step`` values in each chronological period.
+
+    The fractions refer to steps, not rows, and must sum to one.
+    """
+
     train_fraction: float
     validation_fraction: float
     test_fraction: float
@@ -71,6 +85,13 @@ class SplitConfig:
 
 @dataclass(frozen=True)
 class ResamplingConfig:
+    """Rebalancing of the training fold.
+
+    ``sampling_strategy`` is the target ratio of positives to negatives for
+    undersampling and SMOTE, and sets ``scale_pos_weight`` for
+    ``class_weight``. Validation and test folds are never rebalanced.
+    """
+
     method: ResamplingMethod = "none"
     sampling_strategy: float = 1.0
 
@@ -83,12 +104,22 @@ class ResamplingConfig:
 
 @dataclass(frozen=True)
 class ModelConfig:
+    """Model family, as a key of ``models.base.MODEL_REGISTRY``, and its parameters."""
+
     name: str
     params: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class EvaluationConfig:
+    """Threshold rule and misclassification costs.
+
+    With ``threshold_strategy="cost"`` the threshold minimises
+    ``cost_false_negative * FN + cost_false_positive * FP`` on validation;
+    with ``"target_recall"`` it is the highest threshold whose validation
+    recall reaches ``target_recall``.
+    """
+
     threshold_strategy: ThresholdStrategy = "cost"
     cost_false_positive: float = 1.0
     cost_false_negative: float = 1.0
@@ -151,6 +182,8 @@ class TrackingConfig:
 
 @dataclass(frozen=True)
 class Config:
+    """Complete run configuration, as read by :func:`load_config`."""
+
     seed: int
     paths: PathsConfig
     data: DataConfig

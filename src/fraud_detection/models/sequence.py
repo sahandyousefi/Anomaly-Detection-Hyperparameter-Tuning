@@ -171,6 +171,7 @@ class SequenceEncoder:
         return len(self.static_transform.get_feature_names_out())
 
     def __call__(self, X: pd.DataFrame) -> Inputs:
+        """Static input, then standardised values and lengths for each role."""
         static = self.static_transform.transform(X[self.static_columns])
         tensors = [torch.as_tensor(static, dtype=torch.float32)]
         for role in self.roles:

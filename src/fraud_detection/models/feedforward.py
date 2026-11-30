@@ -97,6 +97,7 @@ class TabularEncoder:
         return len(self.transform.get_feature_names_out())
 
     def __call__(self, X: pd.DataFrame) -> Inputs:
+        """Transform a feature table into the network input."""
         return (torch.as_tensor(self.transform.transform(X), dtype=torch.float32),)
 
 

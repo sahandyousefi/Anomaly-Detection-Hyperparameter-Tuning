@@ -81,7 +81,18 @@ select = [
     "SIM",  # flake8-simplify
     "NPY",  # numpy-specific rules
     "RUF",  # ruff-specific rules
+    "D",    # pydocstyle
 ]
+# Magic methods are documented by their class; noun-phrase summaries are the
+# house style for functions that return a value
+ignore = ["D105", "D401", "D403"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]
+"notebooks/**" = ["D"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["fraud_detection"]

@@ -1,4 +1,4 @@
-"""Offline batch scoring of a transaction log with a model artifact.
+r"""Offline batch scoring of a transaction log with a model artifact.
 
 The command scores every transaction of a CSV in PaySim layout with a saved
 artifact and writes one row per transaction with its score, alert decision,
@@ -18,8 +18,8 @@ labelled input, ``metrics.json``.
 
 Usage::
 
-    fraud-detection score --artifact artifacts/model/artifact \\
-        --input data/raw/PS_20174392719_1491204439457_log.csv \\
+    fraud-detection score --artifact artifacts/model/artifact \
+        --input data/raw/PS_20174392719_1491204439457_log.csv \
         --start-step 600 --max-reasons 3
 """
 

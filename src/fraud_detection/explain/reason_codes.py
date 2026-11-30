@@ -265,7 +265,7 @@ def reasons_for_row(
     min_contribution: float = 0.0,
     groups: tuple[ReasonGroup, ...] | None = None,
 ) -> list[Reason]:
-    """Top reasons that raised the fraud score of one row.
+    r"""Top reasons that raised the fraud score of one row.
 
     Parameters
     ----------
@@ -276,7 +276,7 @@ def reasons_for_row(
     max_reasons
         Maximum number of reasons :math:`k`.
     min_contribution
-        Threshold :math:`\\epsilon` on the group contribution, in the
+        Threshold :math:`\epsilon` on the group contribution, in the
         explanation's output space.
     groups
         Reason groups; defaults to :func:`default_reason_groups`.
@@ -314,7 +314,7 @@ def reason_table(
     min_contribution: float = 0.0,
     groups: tuple[ReasonGroup, ...] | None = None,
 ) -> pd.DataFrame:
-    """Reason codes for every explained row.
+    r"""Reason codes for every explained row.
 
     Parameters
     ----------
@@ -328,7 +328,7 @@ def reason_table(
     pandas.DataFrame
         Indexed like ``explanation.data``, with columns ``reason_<i>_code``,
         ``reason_<i>`` and ``reason_<i>_contribution`` for
-        :math:`i = 1, \\dots, k`. Unused slots are missing.
+        :math:`i = 1, \dots, k`. Unused slots are missing.
     """
     columns = [
         f"reason_{i}{suffix}"

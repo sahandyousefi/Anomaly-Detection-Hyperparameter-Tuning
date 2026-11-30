@@ -36,6 +36,7 @@ class FraudScoringModel(mlflow.pyfunc.PythonModel):
     """
 
     def load_context(self, context: Any) -> None:
+        """Load the model, feature list, and threshold from the logged files."""
         with Path(context.artifacts["model"]).open("rb") as fh:
             self.model = pickle.load(fh)
         self.features = json.loads(Path(context.artifacts["features"]).read_text())
@@ -50,6 +51,7 @@ class FraudScoringModel(mlflow.pyfunc.PythonModel):
         model_input: pd.DataFrame,
         params: dict[str, Any] | None = None,
     ) -> pd.DataFrame:
+        """Score ``model_input`` and flag rows at or above the threshold."""
         missing = [c for c in self.features if c not in model_input.columns]
         if missing:
             raise ValueError(f"Input is missing feature columns: {missing}")

@@ -1,4 +1,4 @@
-"""HTTP scoring service.
+r"""HTTP scoring service.
 
 Endpoints:
 
@@ -16,7 +16,7 @@ flagged transactions without reasons.
 
 Run with::
 
-    FRAUD_DETECTION_ARTIFACT=artifacts/model/artifact \\
+    FRAUD_DETECTION_ARTIFACT=artifacts/model/artifact \
         uvicorn fraud_detection.serving.api:app --host 0.0.0.0 --port 8000
 """
 
