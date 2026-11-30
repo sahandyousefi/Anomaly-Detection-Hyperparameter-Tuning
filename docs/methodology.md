@@ -154,6 +154,12 @@ The test fold is then scored once at $t^\ast$. Both strategies assume that the s
 
 Platt scaling (Platt, 1999) and isotonic regression (Zadrozny and Elkan, 2002) are fitted on held-out scores. Calibration is assessed with the Brier score (Brier, 1950), its skill relative to the constant prediction $\pi$, and reliability curves.
 
+### Sampling uncertainty
+
+The test period holds a few days of transactions and a limited number of frauds, so test metrics are reported with block bootstrap intervals (`fraud_detection.evaluation.uncertainty`). Rows of the same step are not exchangeable: the transfer and the cash-out of one fraud event share a step, and activity varies by hour. Whole steps are therefore resampled with replacement (Kunsch, 1989). A replicate assigns each of the $B$ steps a multiplicity $m_b$ with $\sum_b m_b = B$, and every row of step $b$ receives weight $m_b$. Average precision is computed with these weights over scores sorted once, and recall, precision, and normalised cost at $t^\ast$ from per-step confusion counts, so a replicate costs $O(n)$. The interval is the percentile interval $[\hat{\theta}^\ast_{(\alpha/2)}, \hat{\theta}^\ast_{(1-\alpha/2)}]$ of the replicates (Efron and Tibshirani, 1993). Replicates in which a metric is undefined (no fraud, or nothing flagged) are dropped and counted.
+
+The threshold is held at the value chosen on validation, so the intervals reflect test-period sampling only. They do not include the variation of the threshold choice or of model fitting, and they assume that dependence between steps is weak compared with dependence within a step.
+
 ### Model comparison
 
 All candidates are fitted on the same folds with the same protocol and sorted by validation PR-AUC. Test columns are reported for information and are not used to select a model.
@@ -216,6 +222,8 @@ Dal Pozzolo, A., Caelen, O., Johnson, R. A., and Bontempi, G. (2015). Calibratin
 
 Davis, J., and Goadrich, M. (2006). The relationship between precision-recall and ROC curves. *Proceedings of the 23rd International Conference on Machine Learning*, 233-240.
 
+Efron, B., and Tibshirani, R. J. (1993). *An Introduction to the Bootstrap*. Chapman and Hall.
+
 Elkan, C. (2001). The foundations of cost-sensitive learning. *Proceedings of the 17th International Joint Conference on Artificial Intelligence*, 973-978.
 
 Fisher, A., Rudin, C., and Dominici, F. (2019). All models are wrong, but many are useful: Learning a variable's importance by studying an entire class of prediction models simultaneously. *Journal of Machine Learning Research*, 20(177), 1-81.
@@ -225,6 +233,8 @@ Higgins, I., Matthey, L., Pal, A., Burgess, C., Glorot, X., Botvinick, M., Moham
 Ke, G., Meng, Q., Finley, T., Wang, T., Chen, W., Ma, W., Ye, Q., and Liu, T.-Y. (2017). LightGBM: A highly efficient gradient boosting decision tree. *Advances in Neural Information Processing Systems 30*.
 
 Kingma, D. P., and Welling, M. (2014). Auto-encoding variational Bayes. *International Conference on Learning Representations*.
+
+Kunsch, H. R. (1989). The jackknife and the bootstrap for general stationary observations. *The Annals of Statistics*, 17(3), 1217-1241.
 
 Lin, T.-Y., Goyal, P., Girshick, R., He, K., and Dollar, P. (2017). Focal loss for dense object detection. *Proceedings of the IEEE International Conference on Computer Vision*, 2980-2988.
 
