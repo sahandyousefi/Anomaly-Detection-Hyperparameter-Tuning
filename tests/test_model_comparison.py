@@ -49,6 +49,32 @@ def table(split: TimeSplit) -> pd.DataFrame:
     return compare_models(split, FEATURES, "isFraud", EVALUATION, CANDIDATES, seed=0)
 
 
+def test_no_gap_columns_without_bootstrap(table: pd.DataFrame) -> None:
+    assert not any(c.startswith("test_pr_auc_gap") for c in table.columns)
+
+
+def test_paired_gaps_relative_to_selected_model(
+    split: TimeSplit, table: pd.DataFrame
+) -> None:
+    evaluation = EvaluationConfig("cost", 1.0, 20.0, bootstrap_resamples=200)
+    gaps = compare_models(split, FEATURES, "isFraud", evaluation, CANDIDATES, seed=0)
+    selected = gaps.index[0]
+    assert np.isnan(gaps.loc[selected, "test_pr_auc_gap"])
+    others = gaps.drop(index=selected)
+    expected = (
+        table.loc[selected, "test_pr_auc"] - table.loc[others.index, "test_pr_auc"]
+    )
+    np.testing.assert_allclose(others["test_pr_auc_gap"], expected)
+    assert (others["test_pr_auc_gap_lower"] <= others["test_pr_auc_gap_upper"]).all()
+    share = others["test_pr_auc_gap_share_not_positive"]
+    assert share.between(0, 1).all()
+    # Bootstrapping must not change the point metrics
+    pd.testing.assert_frame_equal(
+        gaps[table.columns].drop(columns="fit_seconds"),
+        table.drop(columns="fit_seconds"),
+    )
+
+
 def test_every_registered_model_has_a_family() -> None:
     assert set(MODEL_REGISTRY) == set(MODEL_FAMILIES)
 

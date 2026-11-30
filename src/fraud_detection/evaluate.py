@@ -177,6 +177,7 @@ def run_comparison(
         candidates,
         config.resampling,
         config.seed,
+        config.data.time_column,
     )
 
 

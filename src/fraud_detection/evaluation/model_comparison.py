@@ -19,6 +19,12 @@ Unsupervised scores are empirical CDF values under legitimate training rows
 rather than fraud probabilities. Ranking metrics and validation-chosen
 thresholds are invariant to this difference in scale, so the columns are
 comparable across families.
+
+With ``evaluation.bootstrap_resamples`` positive, every candidate is compared
+with the selected one (highest validation PR-AUC) by a paired block bootstrap
+of the test PR-AUC difference, resampling whole steps (see
+:mod:`fraud_detection.evaluation.uncertainty`). The interval shows whether
+the selected model's lead on the test period exceeds sampling variation.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
 
 from fraud_detection.config import EvaluationConfig, ResamplingConfig
@@ -35,6 +42,7 @@ from fraud_detection.data.resample import prepare_modeling_folds
 from fraud_detection.data.split import TimeSplit
 from fraud_detection.evaluation.metrics import ranking_report
 from fraud_detection.evaluation.thresholds import evaluate_threshold, select_threshold
+from fraud_detection.evaluation.uncertainty import paired_pr_auc_difference
 from fraud_detection.models.base import MODEL_REGISTRY, fit_model
 
 Family = Literal["rule", "supervised", "unsupervised", "hybrid"]
@@ -140,6 +148,22 @@ def evaluate_candidate(
     dict
         One row of the comparison table; see :func:`compare_models`.
     """
+    row, _ = _fit_and_score(
+        name, candidate, split, features, target, evaluation, resampling, seed
+    )
+    return row
+
+
+def _fit_and_score(
+    name: str,
+    candidate: Candidate,
+    split: TimeSplit,
+    features: Sequence[str],
+    target: str,
+    evaluation: EvaluationConfig,
+    resampling: ResamplingConfig,
+    seed: int,
+) -> tuple[dict[str, Any], np.ndarray]:
     columns = _resolve_features(candidate, features)
     folds = prepare_modeling_folds(
         split, columns, target, candidate.resampling or resampling, seed
@@ -178,7 +202,7 @@ def evaluate_candidate(
         "test_precision": at_threshold["precision"],
         "test_recall": at_threshold["recall"],
         "test_normalized_cost": at_threshold["normalized_cost"],
-    }
+    }, np.asarray(test_scores, dtype="float64")
 
 
 def compare_models(
@@ -189,6 +213,7 @@ def compare_models(
     candidates: Mapping[str, Candidate] | None = None,
     resampling: ResamplingConfig | None = None,
     seed: int = 0,
+    time_column: str = "step",
 ) -> pd.DataFrame:
     """Evaluate every candidate on the same folds with the same protocol.
 
@@ -208,24 +233,66 @@ def compare_models(
     resampling
         Shared training fold rebalancing; defaults to none.
     seed
-        Random state of resampling and every model.
+        Random state of resampling, every model, and the bootstrap.
+    time_column
+        Column of the test fold whose values are the bootstrap blocks.
 
     Returns
     -------
     pandas.DataFrame
         One row per candidate indexed by name, sorted by validation PR-AUC in
         decreasing order. ``threshold`` is chosen on validation; columns
-        prefixed ``test_`` come from a single pass over the test fold.
+        prefixed ``test_`` come from a single pass over the test fold. With
+        bootstrapping enabled, ``test_pr_auc_gap`` is the selected model's
+        test PR-AUC minus the candidate's, with its interval in
+        ``test_pr_auc_gap_lower`` and ``test_pr_auc_gap_upper``, and
+        ``test_pr_auc_gap_share_not_positive`` the share of replicates in
+        which the selected model is not ahead.
     """
     candidates = dict(default_candidates() if candidates is None else candidates)
     if not candidates:
         raise ValueError("At least one candidate is required.")
     resampling = resampling or ResamplingConfig("none")
-    rows = [
-        evaluate_candidate(
+    rows, test_scores = [], {}
+    for name, candidate in candidates.items():
+        row, test_scores[name] = _fit_and_score(
             name, candidate, split, features, target, evaluation, resampling, seed
         )
-        for name, candidate in candidates.items()
-    ]
+        rows.append(row)
     table = pd.DataFrame.from_records(rows).set_index("candidate")
-    return table.sort_values("validation_pr_auc", ascending=False)
+    table = table.sort_values("validation_pr_auc", ascending=False)
+    if evaluation.bootstrap_resamples > 0 and len(table) > 1:
+        table = _add_paired_gaps(
+            table, test_scores, split.test, target, time_column, evaluation, seed
+        )
+    return table
+
+
+def _add_paired_gaps(
+    table: pd.DataFrame,
+    test_scores: Mapping[str, np.ndarray],
+    test: pd.DataFrame,
+    target: str,
+    time_column: str,
+    evaluation: EvaluationConfig,
+    seed: int,
+) -> pd.DataFrame:
+    selected = table.index[0]
+    gaps = {}
+    for name in table.index[1:]:
+        result = paired_pr_auc_difference(
+            test[target],
+            test_scores[selected],
+            test_scores[name],
+            test[time_column],
+            n_resamples=evaluation.bootstrap_resamples,
+            confidence=evaluation.confidence_level,
+            seed=seed,
+        )
+        gaps[name] = {
+            "test_pr_auc_gap": result.interval.estimate,
+            "test_pr_auc_gap_lower": result.interval.lower,
+            "test_pr_auc_gap_upper": result.interval.upper,
+            "test_pr_auc_gap_share_not_positive": result.share_not_positive,
+        }
+    return table.join(pd.DataFrame.from_dict(gaps, orient="index"))

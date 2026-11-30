@@ -29,6 +29,12 @@ their number is reported. The threshold is held fixed at the value chosen on
 validation, so the intervals describe test-period sampling variation only,
 not the variation of the threshold choice.
 
+Two models scored on the same fold are compared with a paired bootstrap: the
+same block multiplicities are applied to both, and the replicates of
+:math:`\Delta = \mathrm{AP}_A - \mathrm{AP}_B` give a percentile interval for
+the difference. Pairing removes the variation that the two models share, so
+the interval is much narrower than one formed from two separate intervals.
+
 References
 ----------
 Efron, B., and Tibshirani, R. J. (1993). *An Introduction to the Bootstrap*.
@@ -282,11 +288,89 @@ def bootstrap_metrics(
     return pd.DataFrame.from_dict(rows, orient="index")
 
 
+@dataclass(frozen=True)
+class PairedDifference:
+    r"""Paired bootstrap summary of :math:`\Delta = \mathrm{AP}_A - \mathrm{AP}_B`.
+
+    Attributes
+    ----------
+    interval
+        Observed difference and its percentile interval.
+    share_not_positive
+        Share of valid replicates with :math:`\Delta^\ast \le 0`, i.e. in which
+        model A does not outperform model B.
+    """
+
+    interval: BootstrapInterval
+    share_not_positive: float
+
+
+def paired_pr_auc_difference(
+    y_true: ArrayLike,
+    score_a: ArrayLike,
+    score_b: ArrayLike,
+    blocks: ArrayLike,
+    n_resamples: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> PairedDifference:
+    """Paired block bootstrap of the PR-AUC difference between two models.
+
+    Parameters
+    ----------
+    y_true
+        Binary labels of the fold both models were scored on.
+    score_a, score_b
+        Scores of the two models on the same rows, in the same order.
+    blocks
+        Resampling unit of each row, typically ``step``.
+    n_resamples
+        Number of bootstrap replicates.
+    confidence
+        Coverage of the percentile interval, in (0, 1).
+    seed
+        Seed of the resampling generator.
+
+    Returns
+    -------
+    PairedDifference
+        Difference A minus B with its interval, and the share of replicates in
+        which A is not better.
+    """
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be in (0, 1).")
+    y, s_a = _validate(y_true, score_a)
+    _, s_b = _validate(y_true, score_b)
+    codes, n_blocks = block_codes(blocks)
+    if len(codes) != len(y):
+        raise ValueError("blocks must have one label per row.")
+
+    multiplicities = resample_multiplicities(
+        n_blocks, n_resamples, np.random.default_rng(seed)
+    ).astype("float64")
+    sorted_a, sorted_b = _SortedScores.build(y, s_a), _SortedScores.build(y, s_b)
+    codes_a, codes_b = codes[sorted_a.order], codes[sorted_b.order]
+    ones = np.ones(len(y))
+    observed = _weighted_ap(sorted_a, ones) - _weighted_ap(sorted_b, ones)
+    replicates = np.array(
+        [
+            _weighted_ap(sorted_a, m[codes_a]) - _weighted_ap(sorted_b, m[codes_b])
+            for m in multiplicities
+        ]
+    )
+    interval = _interval(observed, replicates, confidence)
+    valid = replicates[np.isfinite(replicates)]
+    share = float(np.mean(valid <= 0)) if len(valid) else np.nan
+    return PairedDifference(interval, share)
+
+
 __all__ = [
     "METRICS",
     "BootstrapInterval",
+    "PairedDifference",
     "block_codes",
     "bootstrap_metrics",
+    "paired_pr_auc_difference",
     "resample_multiplicities",
     "weighted_average_precision",
 ]

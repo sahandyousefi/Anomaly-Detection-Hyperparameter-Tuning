@@ -11,6 +11,7 @@ from fraud_detection.evaluation.uncertainty import (
     METRICS,
     block_codes,
     bootstrap_metrics,
+    paired_pr_auc_difference,
     resample_multiplicities,
     weighted_average_precision,
 )
@@ -168,3 +169,55 @@ def test_confidence_must_be_inside_unit_interval(confidence: float) -> None:
 def test_blocks_must_align_with_rows() -> None:
     with pytest.raises(ValueError, match="one label per row"):
         bootstrap_metrics([0, 1, 0], [0.1, 0.9, 0.2], [1, 2], 0.5, 1, 1)
+
+
+def test_paired_difference_of_identical_scores_is_zero(
+    scored_fold: pd.DataFrame,
+) -> None:
+    result = paired_pr_auc_difference(
+        scored_fold["y"],
+        scored_fold["score"],
+        scored_fold["score"],
+        scored_fold["step"],
+        n_resamples=100,
+    )
+    assert result.interval.estimate == 0
+    assert result.interval.lower == result.interval.upper == 0
+    assert result.share_not_positive == 1
+
+
+def test_paired_difference_estimate_and_sign(scored_fold: pd.DataFrame) -> None:
+    rng = np.random.default_rng(8)
+    weaker = scored_fold["score"] + rng.normal(0, 0.3, size=len(scored_fold))
+    result = paired_pr_auc_difference(
+        scored_fold["y"],
+        scored_fold["score"],
+        weaker,
+        scored_fold["step"],
+        n_resamples=300,
+    )
+    expected = average_precision_score(
+        scored_fold["y"], scored_fold["score"]
+    ) - average_precision_score(scored_fold["y"], weaker)
+    assert result.interval.estimate == pytest.approx(expected)
+    assert result.interval.lower > 0
+    assert result.share_not_positive == 0
+
+
+def test_pairing_narrows_the_interval(scored_fold: pd.DataFrame) -> None:
+    # Two strongly correlated scorers: their shared variation cancels when paired
+    rng = np.random.default_rng(9)
+    other = scored_fold["score"] + rng.normal(0, 0.02, size=len(scored_fold))
+    args = (scored_fold["y"], scored_fold["score"], other, scored_fold["step"])
+    paired = paired_pr_auc_difference(*args, n_resamples=300, seed=2)
+    single = bootstrap_metrics(
+        scored_fold["y"],
+        scored_fold["score"],
+        scored_fold["step"],
+        0.4,
+        1,
+        25,
+        n_resamples=300,
+        seed=2,
+    )
+    assert paired.interval.std_error < single.loc["pr_auc", "std_error"] / 2

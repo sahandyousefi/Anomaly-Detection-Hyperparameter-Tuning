@@ -66,6 +66,23 @@ def test_negative_cost_rejected(raw_config: dict) -> None:
         config_from_dict(raw)
 
 
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        ("bootstrap_resamples", -1, "bootstrap_resamples"),
+        ("confidence_level", 1.0, "confidence_level"),
+        ("confidence_level", 0.0, "confidence_level"),
+    ],
+)
+def test_bootstrap_settings_validated(
+    raw_config: dict, key: str, value: float, message: str
+) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"][key] = value
+    with pytest.raises(ConfigError, match=message):
+        config_from_dict(raw)
+
+
 def test_missing_section_reported(raw_config: dict) -> None:
     raw = deepcopy(raw_config)
     del raw["split"]

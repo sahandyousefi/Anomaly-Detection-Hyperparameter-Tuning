@@ -117,13 +117,17 @@ class EvaluationConfig:
     With ``threshold_strategy="cost"`` the threshold minimises
     ``cost_false_negative * FN + cost_false_positive * FP`` on validation;
     with ``"target_recall"`` it is the highest threshold whose validation
-    recall reaches ``target_recall``.
+    recall reaches ``target_recall``. ``bootstrap_resamples`` block bootstrap
+    replicates (resampling whole steps) give intervals at ``confidence_level``
+    in the model comparison; zero disables them.
     """
 
     threshold_strategy: ThresholdStrategy = "cost"
     cost_false_positive: float = 1.0
     cost_false_negative: float = 1.0
     target_recall: float = 0.9
+    bootstrap_resamples: int = 0
+    confidence_level: float = 0.95
 
     def __post_init__(self) -> None:
         if self.threshold_strategy not in get_args(ThresholdStrategy):
@@ -134,6 +138,10 @@ class EvaluationConfig:
             raise ConfigError("Misclassification costs must be non-negative.")
         if not 0 < self.target_recall <= 1:
             raise ConfigError("target_recall must be in (0, 1].")
+        if self.bootstrap_resamples < 0:
+            raise ConfigError("bootstrap_resamples must be non-negative.")
+        if not 0 < self.confidence_level < 1:
+            raise ConfigError("confidence_level must be in (0, 1).")
 
 
 @dataclass(frozen=True)

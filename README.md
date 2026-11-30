@@ -98,7 +98,7 @@ Optuna (Akiba et al., 2019) with the TPE sampler searches each booster's space o
 
 ### Thresholds and evaluation
 
-PR-AUC (average precision) is the primary metric, with the prevalence $\pi$ reported as the value of a random scorer; ROC-AUC is reported but is uninformative at this prevalence (Saito and Rehmsmeier, 2015). The threshold is the minimiser of $C(t)$ on validation, or the highest threshold meeting a target recall. The test fold is then evaluated once at that threshold, reporting the cost normalised by the cheaper trivial policy, recall at fixed precision, and precision at fixed recall. Platt and isotonic calibration are assessed with the Brier score and reliability curves.
+PR-AUC (average precision) is the primary metric, with the prevalence $\pi$ reported as the value of a random scorer; ROC-AUC is reported but is uninformative at this prevalence (Saito and Rehmsmeier, 2015). The threshold is the minimiser of $C(t)$ on validation, or the highest threshold meeting a target recall. The test fold is then evaluated once at that threshold, reporting the cost normalised by the cheaper trivial policy, recall at fixed precision, and precision at fixed recall. Platt and isotonic calibration are assessed with the Brier score and reliability curves. Test metrics come with block bootstrap intervals that resample whole steps, and the model comparison reports a paired bootstrap interval for the test PR-AUC difference between each candidate and the selected model.
 
 ### Explanations
 

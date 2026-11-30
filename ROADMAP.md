@@ -101,7 +101,6 @@ These issues drive Phase 1 and must be fixed before any new results are reported
 
 The test period of PaySim covers a few days and a limited number of frauds, so point estimates of test metrics are noisy, and the model card asks for segment-level and drift-aware analyses. This phase adds the inference and the experiments needed to interpret results from a full run.
 
-- [ ] Paired block bootstrap for the PR-AUC difference between two models scored on the same test fold, added to the model comparison output
 - [ ] `evaluation/segments.py`: test metrics by transaction type, amount band, and account-history availability, with fraud counts per cell
 - [ ] Amount-weighted cost (a missed fraud costs its amount, a review costs a fixed amount) as an alternative threshold objective
 - [ ] Rolling-origin backtest: retrain at successive cutoffs and report metrics per test window, to show how stable performance is over time
@@ -183,3 +182,4 @@ Completed items are moved here with the date.
 - [x] 2026-11-30: Rewrite README with corrected methodology; real-data results are placeholders until a full PaySim run (tracked under Requires the PaySim file)
 - [x] 2026-11-30: `CONTRIBUTING.md` and docstrings for the public API
 - [x] 2026-11-30: `evaluation/uncertainty.py`: block bootstrap confidence intervals for test PR-AUC, recall, precision, and normalised cost, resampling whole steps to respect within-hour dependence
+- [x] 2026-11-30: Paired block bootstrap for the PR-AUC difference between two models scored on the same test fold, added to the model comparison output

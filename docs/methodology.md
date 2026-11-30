@@ -164,6 +164,8 @@ The threshold is held at the value chosen on validation, so the intervals reflec
 
 All candidates are fitted on the same folds with the same protocol and sorted by validation PR-AUC. Test columns are reported for information and are not used to select a model.
 
+Each candidate is also compared with the selected model $A$ (the first row) by a paired block bootstrap of the test difference $\Delta = \mathrm{AP}_A - \mathrm{AP}_B$: the same step multiplicities are applied to both score vectors in every replicate, which removes the sampling variation the two models share. The table reports $\Delta$, its percentile interval, and the share of replicates with $\Delta^\ast \le 0$. An interval that contains zero means the test period cannot distinguish the two models, whatever their validation ranking. The number of replicates and the confidence level are set by `evaluation.bootstrap_resamples` and `evaluation.confidence_level`.
+
 ## 10. Explanations
 
 For the boosted models, exact TreeSHAP values (Lundberg and Lee, 2017; Lundberg et al., 2020) are computed in log-odds space, where they are additive, $f(x) = \phi_0 + \sum_j \phi_j(x)$. Other families use the model-agnostic permutation estimator on the probability scale; the two scales are not comparable.

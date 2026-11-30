@@ -48,6 +48,9 @@ evaluation:
   cost_false_positive: 1.0
   cost_false_negative: 25.0
   target_recall: 0.90
+  # Block bootstrap over steps for the test-period intervals of `evaluate`
+  bootstrap_resamples: 1000
+  confidence_level: 0.95
 
 # Optuna search for `fraud-detection tune`. Model params above are held fixed
 # unless the search space samples them; n_estimators is only an upper bound
