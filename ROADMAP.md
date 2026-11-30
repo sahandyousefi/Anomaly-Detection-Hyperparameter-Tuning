@@ -96,6 +96,18 @@ These issues drive Phase 1 and must be fixed before any new results are reported
 ## Phase 8: Documentation
 
 
+## Phase 9: Statistical evaluation and robustness
+
+The test period of PaySim covers a few days and a limited number of frauds, so point estimates of test metrics are noisy, and the model card asks for segment-level and drift-aware analyses. This phase adds the inference and the experiments needed to interpret results from a full run.
+
+- [ ] `evaluation/uncertainty.py`: block bootstrap confidence intervals for test PR-AUC, recall, precision, and normalised cost, resampling whole steps to respect within-hour dependence
+- [ ] Paired block bootstrap for the PR-AUC difference between two models scored on the same test fold, added to the model comparison output
+- [ ] `evaluation/segments.py`: test metrics by transaction type, amount band, and account-history availability, with fraud counts per cell
+- [ ] Amount-weighted cost (a missed fraud costs its amount, a review costs a fixed amount) as an alternative threshold objective
+- [ ] Rolling-origin backtest: retrain at successive cutoffs and report metrics per test window, to show how stable performance is over time
+- [ ] Label-delay experiment: withhold the labels of the most recent training steps and measure the change in test PR-AUC
+- [ ] `fraud-detection report`: assemble metrics, intervals, segment tables, and drift for a training run into one Markdown file
+
 ## Requires the PaySim file
 
 These items need the real dataset, which is not available in CI. They are run locally and are not part of the ordered phases.
