@@ -1,222 +1,300 @@
-# Financial Fraud Detection Using XGBoost and Hyperparameter Tuning
+# Transaction Fraud Detection on PaySim
 
-A machine learning project applying XGBoost classification to detect fraudulent financial transactions on a large-scale payments dataset. The pipeline covers data preprocessing, class imbalance handling via undersampling, domain-driven feature engineering, model training with threshold optimization, hyperparameter tuning, and model interpretability using SHAP values.
----
+[![CI](https://github.com/sahandyousefi/Anomaly-Detection-Hyperparameter-Tuning/actions/workflows/ci.yml/badge.svg)](https://github.com/sahandyousefi/Anomaly-Detection-Hyperparameter-Tuning/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.12-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-## Business Objective
+A Python package for detecting fraudulent mobile money transactions in the PaySim simulation (Lopez-Rojas et al., 2016). It builds point-in-time account features without lookahead, evaluates every model on a chronological split at the observed fraud prevalence, tunes hyperparameters with Optuna on time-series folds, chooses the alert threshold by expected misclassification cost on a validation period, and attaches SHAP-based reason codes to each alert. The same feature code is used for training, offline batch scoring, and an HTTP scoring service.
 
-Financial fraud is a growing concern in the banking and payments industry. Traditional rule-based fraud detection systems fail to scale effectively, producing high false positive rates and missing a significant share of fraudulent activity.
+The project started as a single Kaggle notebook. That notebook had several methodological defects (Section 3), and its reported metrics are withdrawn. It is kept unchanged in `notebooks/00_original_exploration.ipynb` as a record.
 
-The goal of this project is to develop an automated, machine learning-based fraud detection system that:
+## Contents
 
-- Accurately detects fraudulent transactions in real time
-- Minimizes financial losses by reducing missed fraud cases (False Negatives)
-- Reduces unnecessary transaction blocks by controlling false positives
+1. [Problem formulation](#1-problem-formulation)
+2. [Data](#2-data)
+3. [Corrections to the original analysis](#3-corrections-to-the-original-analysis)
+4. [Method](#4-method)
+5. [Results](#5-results)
+6. [Installation](#6-installation)
+7. [Usage](#7-usage)
+8. [Project structure](#8-project-structure)
+9. [Testing and continuous integration](#9-testing-and-continuous-integration)
+10. [Limitations](#10-limitations)
+11. [Documentation](#11-documentation)
+12. [References](#references)
 
-A strong fraud detection system is not just about catching fraud — it is about minimizing risk while maintaining a seamless experience for legitimate users.
+## 1. Problem formulation
 
----
+Each transaction $i$ has a feature record $x_i$, a label $y_i \in \{0, 1\}$, and an hourly time index $\tau_i$. The goal is a score $s(x)$ and a threshold $t$ such that the alert rule $\hat{y}(x) = \mathbf{1}\{s(x) \ge t\}$ minimises the misclassification cost
 
-## Dataset
+$$
+C(t) = c_{FN} \, FN(t) + c_{FP} \, FP(t)
+$$
 
-The dataset used is the **PaySim synthetic financial transaction dataset** (`PS_20174392719_1491204439457_log.csv`), sourced from Kaggle. PaySim simulates mobile money transactions based on real transaction logs from a financial company.
+on transactions that occur after the training period. The default costs are $c_{FP} = 1$ and $c_{FN} = 25$: one missed fraud costs as much as 25 reviews of legitimate transactions. Two properties of the data drive the design. Fraud is rare (prevalence $\pi \approx 1.3 \times 10^{-3}$), so all metrics are computed at the observed class ratio. The data are ordered in time, so every feature, split, tuning fold, and evaluation respects that order. The full formulation and notation are in [docs/methodology.md](docs/methodology.md).
 
-| Feature | Description |
+## 2. Data
+
+PaySim is an agent-based simulation of a mobile money service, calibrated on aggregated logs of a real operator. The public release (Kaggle `ealaxi/paysim1`) contains 6,362,620 transactions over 743 hourly steps, of which 8,213 are labelled fraudulent.
+
+| Column | Description |
 |---|---|
-| `step` | Unit of time (1 step = 1 hour); covers 30 days of transactions |
-| `type` | Transaction type: CASH_IN, CASH_OUT, DEBIT, PAYMENT, TRANSFER |
-| `amount` | Transaction amount in local currency |
-| `nameOrig` | Originating customer ID |
-| `oldbalanceOrg` | Originator balance before transaction (dropped) |
-| `newbalanceOrig` | Originator balance after transaction (dropped) |
-| `nameDest` | Destination customer or merchant ID |
-| `oldbalanceDest` | Destination balance before transaction (dropped) |
-| `newbalanceDest` | Destination balance after transaction (dropped) |
-| `isFraud` | Target variable: 1 = Fraudulent, 0 = Legitimate |
-| `isFlaggedFraud` | System flag for large transfers (dropped after analysis) |
+| `step` | Hour index of the simulation, 1 to 743 |
+| `type` | `CASH_IN`, `CASH_OUT`, `DEBIT`, `PAYMENT`, or `TRANSFER` |
+| `amount` | Transaction amount |
+| `nameOrig`, `nameDest` | Originator and destination account; destinations starting with `M` are merchants |
+| `oldbalanceOrg`, `newbalanceOrig` | Originator balance before and after the transaction |
+| `oldbalanceDest`, `newbalanceDest` | Destination balance before and after the transaction |
+| `isFraud` | Label |
+| `isFlaggedFraud` | Output of the simulator's rule (transfers above 200,000); used only as a baseline |
 
-Balance columns were dropped due to high collinearity and noise. `isFlaggedFraud` was dropped after correlation analysis revealed near-zero predictive value (correlation = 0.044 with `isFraud`).
+Fraud occurs only in `TRANSFER` and `CASH_OUT`: a compromised account transfers its balance to a mule account, which then cashes it out. The raw file is not stored in the repository. Download instructions and the content-hash pinning procedure are in [data/README.md](data/README.md). Tests, notebooks, and CI use a synthetic generator with the same schema and fraud mechanism (`fraud_detection.data.synthetic.generate_paysim_like`).
 
----
+## 3. Corrections to the original analysis
 
-## Methodology
+The original notebook reported 94.3 percent accuracy and 0.86 fraud recall. These figures are not valid estimates of out-of-sample performance, for the following reasons:
 
-The corrected protocol of the refactored package (point-in-time features, chronological split, validation-only threshold selection, and nested tuning) is specified in [docs/methodology.md](docs/methodology.md). The subsections below describe the original notebook analysis and will be replaced once results from a full PaySim run are available.
-
-### 1. Data Preprocessing
-
-- Verified null values and duplicates — dataset was clean with no missing entries
-- Dropped `oldbalanceOrg`, `newbalanceOrig`, `oldbalanceDest`, `newbalanceDest` as they added noise without improving predictive power
-- Applied Label Encoding to the `type` column (categorical to numeric)
-- Optimized data types to reduce memory consumption:
-  - `step`, converted to `int32`
-  - `isFraud`, `isFlaggedFraud` converted to `int8`
-  - `amount` converted to `float32`
-- Memory usage was measurably reduced after type optimization
-
-**Class Imbalance Handling**
-
-The dataset is heavily imbalanced — legitimate transactions vastly outnumber fraudulent ones. Random undersampling was applied with `sampling_strategy=0.1`, resulting in a 10:1 ratio of non-fraud to fraud cases, making the training set manageable and more balanced for the classifier.
-
----
-
-### 2. Feature Engineering
-
-The following domain-driven features were engineered to improve fraud signal detection:
-
-| Feature | Description |
-|---|---|
-| `high_amount` | Binary flag: 1 if transaction amount exceeds 200,000 |
-| `orig_avg_amount` | Mean transaction amount per originating account |
-| `suspicious_amount` | Binary flag: 1 if amount exceeds 5x the originator's historical average |
-| `orig_tx_count` | Total number of transactions per originating account |
-| `dest_tx_count` | Total number of transactions per destination account |
-| `orig_tx_std` | Standard deviation of amounts sent by the originating account |
-| `dest_tx_std` | Standard deviation of amounts received by the destination account |
-| `is_transfer` | Binary flag: 1 if transaction type is TRANSFER |
-| `is_cashout` | Binary flag: 1 if transaction type is CASH_OUT |
-| `hour_of_day` | Hour extracted from `step` (step % 24) |
-| `is_merchant` | Binary flag: 1 if destination ID starts with 'M' (merchant) |
-
-`isFlaggedFraud` was dropped after analysis showed that the vast majority of real fraud cases (thousands of transactions) were never flagged by the legacy rule-based system, confirming its lack of predictive utility.
-
----
-
-### 3. Model Development
-
-**Algorithm: XGBoost Classifier**
-
-XGBoost (Extreme Gradient Boosting) was selected for its strong performance on tabular, imbalanced classification problems, native handling of sparse features, and built-in feature importance ranking.
-
-**Initial Model Configuration:**
-
-| Parameter | Value |
-|---|---|
-| `n_estimators` | 750 |
-| `learning_rate` | 0.3 |
-| `max_depth` | 7 |
-| `random_state` | 42 |
-
-**Train-Test Split:** 80% training / 20% test, stratified on the target variable.
-
-**Decision Threshold Adjustment**
-
-Rather than using the default 0.5 probability threshold, the classification threshold was lowered to **0.15** to prioritize recall — ensuring more fraudulent transactions are caught at the cost of a controlled increase in false positives. This is the correct trade-off in a fraud detection context.
-
----
-
-### 4. Hyperparameter Tuning
-
-Feature importance scores were plotted using XGBoost's built-in `plot_importance` function to identify and remove low-signal features. `isFlaggedFraud` was confirmed as the lowest-importance feature and removed before the final model was retrained.
-
-The final model was retrained after feature pruning and threshold adjustment, yielding the performance metrics documented below.
-
----
-
-### 5. Final Model Performance
-
-**Accuracy: 94.32%**
-
-The model correctly classifies 94.32% of all transactions. However, in fraud detection, accuracy alone is insufficient due to class imbalance — recall and precision on the fraud class are the primary evaluation criteria.
-
-**Confusion Matrix:**
-
-| | Predicted Non-Fraud | Predicted Fraud |
+| Defect in the notebook | Consequence | Correction in the package |
 |---|---|---|
-| Actual Non-Fraud | 15,636 (True Negative) | 790 (False Positive) |
-| Actual Fraud | 236 (False Negative) | 1,407 (True Positive) |
+| Engineered features were added after undersampling, and the split used the resampled frame without them | None of the engineered features reached the model | Features are built first, the table is split, and only the training fold is rebalanced |
+| `is_transfer` and `is_cashout` were computed after label encoding of `type` | Both flags were constant at 0 | Type flags are built from the raw strings |
+| Account aggregates were computed on the full log before splitting | Training rows used test-period information | Aggregates use only strictly earlier transactions of the same account |
+| Random 80/20 split | Future transactions informed the model of past ones | Chronological 70/15/15 split on `step` |
+| Metrics on an undersampled test set | Precision overstated relative to the real class ratio | Validation and test folds keep the observed prevalence |
+| Threshold of 0.15 set by hand; no search | Operating point and hyperparameters not optimised | Threshold chosen on validation by cost or target recall; Optuna search on time-series folds |
 
-**Classification Report:**
+## 4. Method
 
-| Metric | Non-Fraud (0) | Fraud (1) | Macro Average |
-|---|---|---|---|
-| Precision | 0.99 | 0.64 | 0.81 |
-| Recall | 0.95 | 0.86 | 0.90 |
-| F1-Score | 0.97 | 0.73 | 0.85 |
+### Features
 
-**Why Recall is the Priority Metric**
+All features are row-level or point-in-time, and none uses labels, so they are computed once on the chronological log before splitting.
 
-In fraud detection, False Negatives (missed fraud) are far more costly than False Positives (legitimate transactions incorrectly flagged):
+- **Row-level:** type indicators, cyclic hour of day, merchant-destination flag, $\log(1 + a_i)$, and an amount bin that includes the 200,000 rule limit.
+- **Point-in-time account aggregates:** for originator and destination, the count, mean, and standard deviation of earlier amounts and the time since the previous transaction, computed over $P(i) = \{ j : u(j) = u(i),\ \tau_j < \tau_i \}$. The ratio of the amount to the originator's prior mean is added.
+- **Balance reconciliation residuals:** the difference between the recorded new balance and the balance implied by the old balance and the amount, for both accounts. They are strongly predictive in PaySim, partly because of how the simulator records balances, and can be switched off with `features.balance_features: false` for an ablation.
+- **Account histories:** optionally, the $L$ most recent earlier transactions of each account as lag columns, used by the GRU model.
 
-- A falsely flagged user can verify their identity and resume transactions with minimal disruption
-- A missed fraud case allows financial loss to occur undetected and may enable repeated abuse
+### Split and class imbalance
 
-Achieving **Recall of 86%** on the fraud class means the model successfully identifies 86 out of every 100 real fraud cases — a strong result for a financial fraud detection system operating on highly imbalanced real-world data.
+The step range is cut into training, validation, and test periods of 70, 15, and 15 percent of the distinct steps. The validation period sets early stopping and the threshold; the test period is scored once, after all choices are made. Rebalancing (random undersampling, SMOTE (Chawla et al., 2002), or class weighting) is applied to the training fold only.
 
----
+### Models
 
-### 6. Model Interpretability — SHAP Analysis
+All families share one interface, `fit(train, X_validation, y_validation, params, seed)` returning an object with `predict_scores(X)`, so thresholding, evaluation, explanation, and serving code are model-agnostic.
 
-SHAP (SHapley Additive exPlanations) values were computed using the `shap` library to explain individual and aggregate model predictions.
+| Family | Implementation | Labels used |
+|---|---|---|
+| Rule baselines | `isFlaggedFraud`; transfers above 200,000 | No |
+| Linear | L2-regularised logistic regression | Yes |
+| Gradient boosting | XGBoost (Chen and Guestrin, 2016), LightGBM (Ke et al., 2017), CatBoost (Prokhorenkova et al., 2018) | Yes |
+| Outlier detection | Isolation Forest (Liu et al., 2008), Local Outlier Factor (Breunig et al., 2000) | Legitimate rows only |
+| Reconstruction | Autoencoder and variational autoencoder (Kingma and Welling, 2014) in PyTorch | Legitimate rows only |
+| Neural classifiers | MLP with focal loss (Lin et al., 2017); GRU over account histories (Cho et al., 2014) | Yes |
+| Hybrid | XGBoost on the features plus a cross-fitted autoencoder reconstruction error | Yes |
 
-**Key findings from the SHAP summary plot:**
+### Hyperparameter optimisation
 
-- `amount` is the single most influential feature. High transaction amounts (red) strongly increase the predicted fraud probability, while small amounts (blue) reduce it.
-- `step` (time of transaction) has a mixed but notable impact, suggesting that fraud tends to cluster around specific time windows — consistent with organized fraud behavior.
-- `type` (transaction type) contributes meaningfully, with TRANSFER and CASH_OUT transaction types associated with elevated fraud risk.
+Optuna (Akiba et al., 2019) with the TPE sampler searches each booster's space on the training and validation periods only. The tuning period is divided into $K + 1$ consecutive blocks, fold $k$ trains on blocks $1, \dots, k$ and is scored on block $k + 1$, and the objective is the mean fold average precision. A median pruner stops weak trials early, and studies persist in SQLite. A nested procedure runs an independent search inside each outer fold to estimate the optimism of the selected configuration.
 
-SHAP analysis confirms that the model's decisions are grounded in economically interpretable signals rather than spurious correlations — an important property for deployment in a regulated financial environment.
+### Thresholds and evaluation
 
----
+PR-AUC (average precision) is the primary metric, with the prevalence $\pi$ reported as the value of a random scorer; ROC-AUC is reported but is uninformative at this prevalence (Saito and Rehmsmeier, 2015). The threshold is the minimiser of $C(t)$ on validation, or the highest threshold meeting a target recall. The test fold is then evaluated once at that threshold, reporting the cost normalised by the cheaper trivial policy, recall at fixed precision, and precision at fixed recall. Platt and isotonic calibration are assessed with the Brier score and reliability curves.
 
-## Key Findings
+### Explanations
 
-- The legacy `isFlaggedFraud` system flag had near-zero correlation (0.044) with actual fraud, and thousands of real fraud cases were never flagged by the rule-based system — highlighting the inadequacy of traditional approaches.
-- Custom-engineered features, particularly `suspicious_amount` (5x a user's historical average) and transaction frequency counts, meaningfully improved the model's ability to detect anomalous behavior.
-- Lowering the decision threshold from 0.50 to 0.15 significantly improved recall from a lower baseline to 86%, at the cost of an acceptable increase in false positives.
-- SHAP analysis confirmed that transaction amount, timing, and type are the dominant drivers of fraud predictions, aligning with domain knowledge in financial crime detection.
-- The final model achieves 94.32% accuracy with 86% fraud recall — suitable for deployment as a first-pass automated fraud screening system, with human review applied to flagged cases.
+TreeSHAP values (Lundberg and Lee, 2017) give global importance, dependence and interaction plots, and local waterfall plots. Permutation importance on PR-AUC is compared with the SHAP ranking, and ranking stability is measured across seeds and time folds. Each alert carries up to $k$ reason codes: SHAP values are summed over feature groups and the groups with the largest positive contribution are rendered as fixed codes with a short description.
 
----
+### Serving and monitoring
 
-## Project Structure
+`fraud-detection train` writes a self-contained artifact: the model, an ordered feature schema versioned by content digest, and a manifest with the threshold and provenance. A FastAPI service and an offline `score` command rebuild features from raw transactions with the training code and reject inputs that do not match the schema. Drift between periods is measured per feature and for the score with the population stability index and the two-sample Kolmogorov-Smirnov statistic. The data flow is shown in [docs/architecture.md](docs/architecture.md).
 
-    Anomaly-Detection-Hyperparameter-Tuning/
-    |-- data/
-    |   |-- README.md                          # Dataset source and download instructions
-    |-- notebooks/
-    |   |-- 00_original_exploration.ipynb      # Original end-to-end analysis
-    |-- LICENSE
-    |-- pyproject.toml
-    |-- README.md
-    |-- ROADMAP.md                             # Planned refactor and known issues
+## 5. Results
 
-The repository is being restructured into an installable package. See `ROADMAP.md` for the target layout.
+Results to be filled from a full PaySim run. Each number will be reported with the configuration, the package version, and the SHA-256 of the data file, all of which `fraud-detection train` writes to `metrics.json`.
 
----
+| Model | Validation PR-AUC | Test PR-AUC | Test recall at $t^\ast$ | Test precision at $t^\ast$ | Normalised cost |
+|---|---|---|---|---|---|
+| `isFlaggedFraud` rule | to be filled | to be filled | to be filled | to be filled | to be filled |
+| Logistic regression | to be filled | to be filled | to be filled | to be filled | to be filled |
+| XGBoost, default settings | to be filled | to be filled | to be filled | to be filled | to be filled |
+| XGBoost, tuned | to be filled | to be filled | to be filled | to be filled | to be filled |
+| XGBoost, tuned, no balance features | to be filled | to be filled | to be filled | to be filled | to be filled |
+| Isolation Forest | to be filled | to be filled | to be filled | to be filled | to be filled |
+| Autoencoder | to be filled | to be filled | to be filled | to be filled | to be filled |
+| Hybrid autoencoder and XGBoost | to be filled | to be filled | to be filled | to be filled | to be filled |
 
-## Technologies Used
+The table is produced by
 
-- Python 3
-- Pandas, NumPy — data manipulation, type optimization, feature engineering
-- Matplotlib, Seaborn — class distribution plots, boxplots, performance visualization
-- Scikit-learn — train-test split, Label Encoding, RandomUnderSampler, classification metrics
-- imbalanced-learn — RandomUnderSampler for class imbalance handling
-- XGBoost — gradient boosted classifier, feature importance ranking
-- SHAP — model interpretability and feature contribution analysis
-- Jupyter Notebook — interactive development and documentation
-- Kaggle — dataset source (PaySim) and execution environment
+```bash
+make data            # download and pin the PaySim file
+make tune            # Optuna search, writes artifacts/tuning/best_params.yaml
+make train-tuned     # refit with the tuned parameters
+make evaluate        # all model families on the same folds
+```
 
----
+Runs with `SYNTHETIC_ROWS=n` use generated data, are marked `synthetic_data: true` in their outputs, and do not estimate performance on PaySim.
 
-## Getting Started
+## 6. Installation
 
-1. Clone the repository:
+Python 3.10 or later is required.
 
-       git clone https://github.com/sahandyousefi/Anomaly-Detection-Hyperparameter-Tuning.git
-       cd Anomaly-Detection-Hyperparameter-Tuning
+```bash
+git clone https://github.com/sahandyousefi/Anomaly-Detection-Hyperparameter-Tuning.git
+cd Anomaly-Detection-Hyperparameter-Tuning
+pip install -e ".[dev]"
+```
 
-2. Install dependencies:
+The core install covers data handling, features, XGBoost, evaluation, and SHAP. Heavier components are optional extras:
 
-       pip install pandas numpy matplotlib seaborn scikit-learn imbalanced-learn xgboost shap jupyter
+| Extra | Contents | Needed for |
+|---|---|---|
+| `gbm` | LightGBM, CatBoost | Alternative boosters |
+| `tune` | Optuna | `tune`, nested evaluation |
+| `dl` | PyTorch | Autoencoders, MLP, GRU, hybrid model |
+| `track` | MLflow | Experiment tracking |
+| `serve` | FastAPI, Pydantic, Uvicorn | HTTP scoring service |
 
-3. Download the PaySim dataset as described in `data/README.md`. The CSV is expected at `data/raw/PS_20174392719_1491204439457_log.csv`.
+`make install-all` installs every extra.
 
-4. Launch the notebook:
+## 7. Usage
 
-       jupyter notebook notebooks/00_original_exploration.ipynb
+All commands read `configs/default.yaml` unless `--config` is given. Add `--synthetic-rows 50000` to any training, tuning, or evaluation command to run on generated data.
 
----
+```bash
+fraud-detection data pin                     # record the SHA-256 of the raw file
+fraud-detection train --output artifacts/model
+fraud-detection tune --output artifacts/tuning --n-trials 50
+fraud-detection train --params artifacts/tuning/best_params.yaml --output artifacts/model_tuned
+fraud-detection evaluate --output artifacts/evaluation
+fraud-detection score --artifact artifacts/model/artifact \
+    --input data/raw/PS_20174392719_1491204439457_log.csv --start-step 650
+fraud-detection drift --help
+```
+
+`make help` lists the equivalent Makefile targets. `make smoke` runs tuning, tuned training, and evaluation end to end on synthetic data.
+
+### Scoring service
+
+```bash
+make train SYNTHETIC_ROWS=50000    # or make train on the real file
+make serve                         # http://127.0.0.1:8000, docs at /docs
+```
+
+```bash
+curl -s http://127.0.0.1:8000/score -H "Content-Type: application/json" -d '{
+  "transactions": [{"transaction_id": "t1", "step": 400, "type": "TRANSFER",
+    "amount": 181000.0, "nameOrig": "C1305486145", "nameDest": "C553264065",
+    "oldbalanceOrg": 181000.0, "newbalanceOrig": 0.0,
+    "oldbalanceDest": 0.0, "newbalanceDest": 0.0}],
+  "history": []
+}'
+```
+
+The response holds the score, the alert decision at the stored threshold, and reason codes for flagged transactions. `GET /health` reports the loaded artifact and `GET /schema` its feature schema. Earlier transactions of the accounts involved are passed in `history` so that point-in-time features match training. `make docker-up` runs the same service in a container with the artifact mounted read-only.
+
+### Experiment tracking
+
+```bash
+pip install -e ".[track]"
+fraud-detection train --track --run-name baseline
+```
+
+Parameters, metrics, tags with the data digest and package version, the run outputs, and optionally an MLflow pyfunc model are logged to the tracking URI in `configs/default.yaml` or `MLFLOW_TRACKING_URI`.
+
+### Notebooks
+
+| Notebook | Content |
+|---|---|
+| `00_original_exploration.ipynb` | Original analysis, kept unchanged as a record |
+| `01_exploratory_analysis.ipynb` | Class balance, fraud by type and time, amounts, account recurrence, balance fields |
+| `02_modeling_walkthrough.ipynb` | Split, training, threshold selection, evaluation, and explanations through the package API |
+
+Notebooks 01 and 02 run on the PaySim file when it is present and on synthetic data otherwise; the test suite executes both on synthetic data.
+
+## 8. Project structure
+
+```
+|-- configs/default.yaml        run configuration
+|-- data/README.md              download, pinning, and directory conventions
+|-- docs/
+|   |-- architecture.md         data flow and module responsibilities
+|   |-- methodology.md          problem statement, notation, evaluation protocol
+|   |-- model_card.md           intended use, metrics, limitations
+|-- notebooks/                  exploratory and walkthrough notebooks
+|-- src/fraud_detection/
+|   |-- cli.py                  fraud-detection console script
+|   |-- train.py, tune.py, evaluate.py
+|   |-- data/                   loading, split, resampling, synthetic data, pinning
+|   |-- features/               row-level, point-in-time, and history features
+|   |-- models/                 common interface and model families
+|   |-- tuning/                 Optuna search, nested evaluation, study plots
+|   |-- evaluation/             metrics, costs, thresholds, calibration, comparison
+|   |-- explain/                SHAP, reason codes, importance comparison, stability
+|   |-- tracking/               MLflow logging and pyfunc wrapper
+|   |-- serving/                artifact, FastAPI service, batch scoring
+|   |-- monitoring/             PSI and KS drift
+|-- tests/                      unit, leakage, integration, and notebook tests
+|-- Dockerfile, docker-compose.yml, Makefile, pyproject.toml
+```
+
+## 9. Testing and continuous integration
+
+```bash
+make check      # ruff lint, format check, and pytest
+```
+
+The tests use the synthetic generator and hand-built fixtures, never the real file. They include leakage tests (aggregates must not depend on later rows; test rows must never enter training), feature correctness on fixtures with known answers, threshold and cost arithmetic, artifact round trips, API contract tests, and execution of the notebooks. Tests that need an optional dependency are skipped when it is not installed. GitHub Actions runs lint on Python 3.12, and the tests and `make smoke` on Python 3.10 and 3.12.
+
+## 10. Limitations
+
+- PaySim is a simulation with a single scripted fraud pattern. Performance on it is an optimistic reference for real, adaptive fraud.
+- The balance residuals partly encode how the simulator records balances. Results should be read together with the ablation that removes them.
+- The test period covers a few days and a limited number of frauds, so differences in test PR-AUC between models need confidence intervals before they are interpreted.
+- Labels are assumed known for the whole training period; real fraud labels arrive with delay.
+- The cost of a missed fraud does not depend on the amount.
+- Point-in-time features require each account's earlier transactions at scoring time.
+
+## 11. Documentation
+
+- [docs/methodology.md](docs/methodology.md): formal problem statement, feature definitions, tuning and evaluation protocol, assumptions.
+- [docs/architecture.md](docs/architecture.md): pipeline diagram, stage-to-module mapping, design decisions.
+- [docs/model_card.md](docs/model_card.md): model card following Mitchell et al. (2019).
+- [data/README.md](data/README.md): dataset source, download, and content-hash pinning.
+- [ROADMAP.md](ROADMAP.md): planned and completed work.
+
+## References
+
+Akiba, T., Sano, S., Yanase, T., Ohta, T., and Koyama, M. (2019). Optuna: A next-generation hyperparameter optimization framework. *Proceedings of the 25th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 2623-2631.
+
+Breunig, M. M., Kriegel, H.-P., Ng, R. T., and Sander, J. (2000). LOF: Identifying density-based local outliers. *Proceedings of the 2000 ACM SIGMOD International Conference on Management of Data*, 93-104.
+
+Chawla, N. V., Bowyer, K. W., Hall, L. O., and Kegelmeyer, W. P. (2002). SMOTE: Synthetic minority over-sampling technique. *Journal of Artificial Intelligence Research*, 16, 321-357.
+
+Chen, T., and Guestrin, C. (2016). XGBoost: A scalable tree boosting system. *Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 785-794.
+
+Cho, K., van Merrienboer, B., Gulcehre, C., Bahdanau, D., Bougares, F., Schwenk, H., and Bengio, Y. (2014). Learning phrase representations using RNN encoder-decoder for statistical machine translation. *Proceedings of EMNLP 2014*, 1724-1734.
+
+Ke, G., Meng, Q., Finley, T., Wang, T., Chen, W., Ma, W., Ye, Q., and Liu, T.-Y. (2017). LightGBM: A highly efficient gradient boosting decision tree. *Advances in Neural Information Processing Systems 30*.
+
+Kingma, D. P., and Welling, M. (2014). Auto-encoding variational Bayes. *International Conference on Learning Representations*.
+
+Lin, T.-Y., Goyal, P., Girshick, R., He, K., and Dollar, P. (2017). Focal loss for dense object detection. *Proceedings of the IEEE International Conference on Computer Vision*, 2980-2988.
+
+Liu, F. T., Ting, K. M., and Zhou, Z.-H. (2008). Isolation forest. *Proceedings of the 8th IEEE International Conference on Data Mining*, 413-422.
+
+Lopez-Rojas, E. A., Elmir, A., and Axelsson, S. (2016). PaySim: A financial mobile money simulator for fraud detection. *Proceedings of the 28th European Modeling and Simulation Symposium*, 249-255.
+
+Lundberg, S. M., and Lee, S.-I. (2017). A unified approach to interpreting model predictions. *Advances in Neural Information Processing Systems 30*.
+
+Mitchell, M., Wu, S., Zaldivar, A., Barnes, P., Vasserman, L., Hutchinson, B., Spitzer, E., Raji, I. D., and Gebru, T. (2019). Model cards for model reporting. *Proceedings of the Conference on Fairness, Accountability, and Transparency*, 220-229.
+
+Prokhorenkova, L., Gusev, G., Vorobev, A., Dorogush, A. V., and Gulin, A. (2018). CatBoost: Unbiased boosting with categorical features. *Advances in Neural Information Processing Systems 31*.
+
+Saito, T., and Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLoS ONE*, 10(3), e0118432.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 ## Author
 

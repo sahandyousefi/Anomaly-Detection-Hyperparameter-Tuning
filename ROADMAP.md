@@ -94,8 +94,13 @@ These issues drive Phase 1 and must be fixed before any new results are reported
 
 ## Phase 8: Documentation
 
-- [ ] Rewrite README with corrected methodology and results from actual runs on PaySim
 - [ ] `CONTRIBUTING.md` and docstrings for the public API
+
+## Requires the PaySim file
+
+These items need the real dataset, which is not available in CI. They are run locally and are not part of the ordered phases.
+
+- [ ] Fill the results tables of `README.md` and `docs/model_card.md` from a full PaySim run, with the configuration, package version, and data digest of each number
 
 ## Completed
 
@@ -163,3 +168,4 @@ Completed items are moved here with the date.
 - [x] 2026-11-29: Rewrite the notebook as a clean walkthrough that imports from the package, part 2: `notebooks/02_modeling_walkthrough.ipynb` (split, training, threshold selection, evaluation, and explanations through the package API)
 - [x] 2026-11-29: Model card covering intended use, data, metrics, limitations, and fairness notes
 - [x] 2026-11-30: Architecture diagram for the pipeline
+- [x] 2026-11-30: Rewrite README with corrected methodology; real-data results are placeholders until a full PaySim run (tracked under Requires the PaySim file)
