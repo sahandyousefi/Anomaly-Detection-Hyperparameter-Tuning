@@ -146,9 +146,18 @@ $$
 normalised by the cheaper trivial policy, $\min(c_{FN} P, c_{FP} N)$, so that a value below 1 means the model is better than both flagging nothing and flagging everything. The default configuration uses $c_{FP} = 1$ and $c_{FN} = 25$, i.e. a missed fraud costs as much as 25 reviews of legitimate transactions. Under a calibrated score the Bayes-optimal threshold is $t^\ast = c_{FP} / (c_{FP} + c_{FN})$ (Elkan, 2001); because scores are generally not calibrated, the threshold is instead chosen empirically on the validation fold:
 
 - `cost`: $t^\ast = \arg\min_t C_{val}(t)$ over all distinct validation scores and $t = \infty$, keeping the highest threshold among ties;
-- `target_recall`: the highest threshold with validation recall at least $r^\ast$, which is the one with the fewest false positives that meets the requirement.
+- `target_recall`: the highest threshold with validation recall at least $r^\ast$, which is the one with the fewest false positives that meets the requirement;
+- `amount_cost`: $t^\ast = \arg\min_t C_{a,val}(t)$, with the amount-weighted cost defined below.
 
-The test fold is then scored once at $t^\ast$. Both strategies assume that the score distribution and prevalence of the test period resemble those of the validation period; drift moves the realised cost and recall away from their validation values.
+The unit-cost objective charges every missed fraud the same. In the amount-weighted alternative a missed fraud costs its amount $a_i$ and every alert, fraudulent or legitimate, costs a fixed review cost $c_R$:
+
+$$
+C_a(t) = \sum_{i \in FN(t)} a_i + c_R \, \big(TP(t) + FP(t)\big),
+$$
+
+normalised by $\min\big(\sum_{i : y_i = 1} a_i,\ c_R \, n\big)$. It is set by `evaluation.review_cost`; the default of 100 currency units is an assumption, not an estimate. Under this objective a threshold that catches the few large transfers can be preferred to one with higher recall on small frauds. The amount is used as the loss on the assumption that missed funds are not recovered. When transaction amounts are available, the training run reports the missed amount, the review spend, and $C_a$ at the chosen threshold for every strategy.
+
+The test fold is then scored once at $t^\ast$. All strategies assume that the score distribution and prevalence of the test period resemble those of the validation period; drift moves the realised cost and recall away from their validation values.
 
 ### Calibration
 
@@ -192,7 +201,7 @@ with missing values as their own bin (Siddiqi, 2006), and with the two-sample Ko
 - **Simulator artifacts.** The balance residuals carry much of the signal and partly reflect how the simulator records balances. Results on PaySim should be read together with the ablation that disables them.
 - **Short horizon.** Thirty days of data leave a test period of a few days, so test metrics have wide sampling variation and the effect of seasonality cannot be studied.
 - **Label timing.** Labels are assumed to be known for the full training period. In practice fraud labels arrive with delay, which shortens the usable training window.
-- **Constant costs.** $c_{FN}$ does not depend on the amount; an amount-weighted cost would change the optimal threshold and the ranking of models.
+- **Cost model.** The unit-cost objective ignores the amount. The amount-weighted objective assumes no recovery of missed funds and a constant review cost $c_R$ that is not estimated from data.
 - **Account history in scoring.** Point-in-time features need the earlier transactions of each account. A scoring process without that history computes different features from those seen in training.
 - **Independence of folds.** The embargo between periods is optional and short-range dependence (the same mule account across the boundary) is not otherwise modelled.
 

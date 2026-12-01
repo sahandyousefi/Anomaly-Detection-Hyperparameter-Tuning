@@ -27,6 +27,19 @@ It is normalized by the cheaper of the two trivial policies, flag nothing
 (:math:`c_{FN} P`) and flag everything (:math:`c_{FP} N`), so a value below 1
 means the model beats both. Costs are taken as constant per error; a missed
 fraud of a large amount costs the same as a small one.
+
+The amount-weighted alternative charges a missed fraud its amount
+:math:`a_i` and every alert, fraudulent or not, a fixed review cost
+:math:`c_R`:
+
+.. math::
+
+    C_a(t) = \sum_{i \in FN(t)} a_i + c_R \, \big(TP(t) + FP(t)\big).
+
+Its trivial policies cost :math:`\sum_{i : y_i = 1} a_i` (flag nothing) and
+:math:`c_R \, n` (flag everything). The amount is used as the loss on the
+assumption that a missed fraud is not recovered; partial recovery or
+chargebacks would scale it down.
 """
 
 from __future__ import annotations
@@ -228,6 +241,13 @@ def misclassification_cost(
     return cost_fn * counts["fn"] + cost_fp * counts["fp"]
 
 
+def _tie_runs(s: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    order = np.argsort(-s, kind="stable")
+    # Last position of each run of tied scores, so ties are flagged together
+    last_of_run = np.r_[np.flatnonzero(np.diff(s[order])), len(s) - 1]
+    return order, last_of_run
+
+
 def cost_curve(
     y_true: ArrayLike, y_score: ArrayLike, cost_fp: float, cost_fn: float
 ) -> pd.DataFrame:
@@ -252,10 +272,8 @@ def cost_curve(
     """
     _check_costs(cost_fp, cost_fn)
     y, s = _validate(y_true, y_score)
-    order = np.argsort(-s, kind="stable")
+    order, last_of_run = _tie_runs(s)
     s_sorted, y_sorted = s[order], y[order]
-    # Last position of each run of tied scores, so ties are flagged together
-    last_of_run = np.r_[np.flatnonzero(np.diff(s_sorted)), len(s) - 1]
     tp = np.r_[0, np.cumsum(y_sorted)[last_of_run]]
     fp = np.r_[0, last_of_run + 1 - tp[1:]]
     n_pos = int(y.sum())
@@ -275,6 +293,117 @@ def cost_curve(
             "normalized_cost": cost / baseline if baseline > 0 else np.nan,
         }
     )
+
+
+def _validate_amounts(amounts: ArrayLike, n: int) -> np.ndarray:
+    a = np.asarray(amounts, dtype="float64")
+    if a.shape != (n,):
+        raise ValueError("amounts must have one value per row.")
+    if not np.isfinite(a).all() or (a < 0).any():
+        raise ValueError("amounts must be finite and non-negative.")
+    return a
+
+
+def _check_review_cost(review_cost: float) -> None:
+    if not review_cost > 0:
+        raise ValueError("review_cost must be positive.")
+
+
+def amount_cost_curve(
+    y_true: ArrayLike, y_score: ArrayLike, amounts: ArrayLike, review_cost: float
+) -> pd.DataFrame:
+    """Amount-weighted cost of every distinct decision threshold.
+
+    Parameters
+    ----------
+    y_true
+        Binary labels.
+    y_score
+        Scores, higher meaning more likely fraud. A row is flagged when its
+        score is at or above the threshold.
+    amounts
+        Transaction amounts; a missed fraud costs its amount.
+    review_cost
+        Cost of reviewing one alert, in the currency of ``amounts``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per threshold in decreasing order, starting with ``inf`` (flag
+        nothing). Columns ``threshold``, ``tp``, ``fp``, ``fn``, ``tn``,
+        ``missed_amount``, ``cost``, ``cost_per_transaction``, and
+        ``normalized_cost``.
+    """
+    _check_review_cost(review_cost)
+    y, s = _validate(y_true, y_score)
+    a = _validate_amounts(amounts, len(y))
+    order, last_of_run = _tie_runs(s)
+    y_sorted = y[order]
+    tp = np.r_[0, np.cumsum(y_sorted)[last_of_run]]
+    flagged = np.r_[0, last_of_run + 1]
+    fraud_amount = a * y
+    # Suffix sums, so flagging every fraud leaves exactly zero missed
+    unflagged = np.r_[np.cumsum(fraud_amount[order][::-1])[::-1], 0.0]
+    missed = unflagged[np.r_[0, last_of_run + 1]]
+    n_pos = int(y.sum())
+    cost = missed + review_cost * flagged
+    baseline = min(fraud_amount.sum(), review_cost * len(y))
+    return pd.DataFrame(
+        {
+            "threshold": np.r_[np.inf, s[order][last_of_run]],
+            "tp": tp,
+            "fp": flagged - tp,
+            "fn": n_pos - tp,
+            "tn": len(y) - n_pos - (flagged - tp),
+            "missed_amount": missed,
+            "cost": cost,
+            "cost_per_transaction": cost / len(y),
+            "normalized_cost": cost / baseline if baseline > 0 else np.nan,
+        }
+    )
+
+
+def amount_cost_report(
+    y_true: ArrayLike, y_pred: ArrayLike, amounts: ArrayLike, review_cost: float
+) -> dict[str, float]:
+    """Amount-weighted cost of binary decisions.
+
+    Parameters
+    ----------
+    y_true
+        Binary labels.
+    y_pred
+        Binary decisions, 1 meaning flagged.
+    amounts
+        Transaction amounts; a missed fraud costs its amount.
+    review_cost
+        Cost of reviewing one alert.
+
+    Returns
+    -------
+    dict
+        ``missed_amount``, ``caught_amount``, ``review_spend``,
+        ``amount_cost``, and ``amount_normalized_cost`` (relative to the
+        cheaper trivial policy).
+    """
+    _check_review_cost(review_cost)
+    y = np.asarray(y_true).astype(bool)
+    p = np.asarray(y_pred).astype(bool)
+    if y.shape != p.shape:
+        raise ValueError("y_true and y_pred must have the same shape.")
+    a = _validate_amounts(amounts, len(y))
+    fraud_total = float(a[y].sum())
+    caught = float(a[y & p].sum())
+    review_spend = review_cost * float(p.sum())
+    cost = fraud_total - caught + review_spend
+    baseline = min(fraud_total, review_cost * len(y))
+    return {
+        "missed_amount": fraud_total - caught,
+        "caught_amount": caught,
+        "review_spend": review_spend,
+        "amount_cost": cost,
+        "amount_normalized_cost": cost / baseline if baseline > 0 else np.nan,
+    }
 
 
 def cost_report(

@@ -11,7 +11,7 @@ from typing import Any, Literal, get_args
 import yaml
 
 ResamplingMethod = Literal["none", "undersample", "smote", "class_weight"]
-ThresholdStrategy = Literal["cost", "target_recall"]
+ThresholdStrategy = Literal["cost", "target_recall", "amount_cost"]
 
 
 class ConfigError(ValueError):
@@ -117,15 +117,17 @@ class EvaluationConfig:
     With ``threshold_strategy="cost"`` the threshold minimises
     ``cost_false_negative * FN + cost_false_positive * FP`` on validation;
     with ``"target_recall"`` it is the highest threshold whose validation
-    recall reaches ``target_recall``. ``bootstrap_resamples`` block bootstrap
-    replicates (resampling whole steps) give intervals at ``confidence_level``
-    in the model comparison; zero disables them.
+    recall reaches ``target_recall``; with ``"amount_cost"`` it minimises the
+    missed fraud amount plus ``review_cost`` per alert. ``bootstrap_resamples``
+    block bootstrap replicates (resampling whole steps) give intervals at
+    ``confidence_level`` in the model comparison; zero disables them.
     """
 
     threshold_strategy: ThresholdStrategy = "cost"
     cost_false_positive: float = 1.0
     cost_false_negative: float = 1.0
     target_recall: float = 0.9
+    review_cost: float = 1.0
     bootstrap_resamples: int = 0
     confidence_level: float = 0.95
 
@@ -138,6 +140,8 @@ class EvaluationConfig:
             raise ConfigError("Misclassification costs must be non-negative.")
         if not 0 < self.target_recall <= 1:
             raise ConfigError("target_recall must be in (0, 1].")
+        if not self.review_cost > 0:
+            raise ConfigError("review_cost must be positive.")
         if self.bootstrap_resamples < 0:
             raise ConfigError("bootstrap_resamples must be non-negative.")
         if not 0 < self.confidence_level < 1:

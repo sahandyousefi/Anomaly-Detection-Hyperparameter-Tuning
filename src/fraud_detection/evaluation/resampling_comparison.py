@@ -108,7 +108,9 @@ def _evaluate_candidate(
     )
     fit_seconds = time.perf_counter() - start
     scores = model.predict_scores(folds.X_validation)
-    choice = select_threshold(folds.y_validation, scores, evaluation)
+    choice = select_threshold(
+        folds.y_validation, scores, evaluation, split.validation["amount"]
+    )
     return {
         "candidate": name,
         "method": resampling.method,

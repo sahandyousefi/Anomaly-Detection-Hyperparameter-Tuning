@@ -4,7 +4,7 @@ The threshold is a model parameter like any other and is chosen on the
 validation fold only. The test fold is then scored once at the chosen value,
 so the reported cost and recall are not optimistically biased by the choice.
 
-Two strategies are supported.
+Three strategies are supported.
 
 ``cost``
     Minimize the validation misclassification cost
@@ -23,6 +23,19 @@ Two strategies are supported.
     this is the threshold with the fewest false positives that meets the
     recall requirement.
 
+``amount_cost``
+    Minimize the amount-weighted validation cost
+
+    .. math::
+
+        t^\ast = \arg\min_t \sum_{i \in FN(t)} a_i
+        + c_R \, \big(TP(t) + FP(t)\big),
+
+    where a missed fraud costs its amount :math:`a_i` and every alert costs
+    the review cost :math:`c_R`. Unlike ``cost``, this favours thresholds that
+    catch the large frauds, at the price of missing more small ones. The
+    transaction amounts must be passed alongside the scores.
+
 Both strategies assume that the score distribution and the prevalence on the
 test period resemble those on the validation period. Drift between the two
 periods shifts the realized recall and cost away from their validation values.
@@ -37,7 +50,12 @@ import pandas as pd
 from numpy.typing import ArrayLike
 
 from fraud_detection.config import EvaluationConfig
-from fraud_detection.evaluation.metrics import cost_curve, cost_report
+from fraud_detection.evaluation.metrics import (
+    amount_cost_curve,
+    amount_cost_report,
+    cost_curve,
+    cost_report,
+)
 
 
 @dataclass(frozen=True)
@@ -101,6 +119,33 @@ def cost_optimal_threshold(
     return _choice_from_row(curve.iloc[best], "cost")
 
 
+def amount_cost_optimal_threshold(
+    y_true: ArrayLike, y_score: ArrayLike, amounts: ArrayLike, review_cost: float
+) -> ThresholdChoice:
+    """Threshold with the lowest amount-weighted cost.
+
+    Parameters
+    ----------
+    y_true
+        Binary validation labels.
+    y_score
+        Validation scores, higher meaning more likely fraud.
+    amounts
+        Validation transaction amounts.
+    review_cost
+        Cost of reviewing one alert, in the currency of ``amounts``.
+
+    Returns
+    -------
+    ThresholdChoice
+        The cheapest threshold; the highest one among ties. ``cost`` and
+        ``normalized_cost`` are amount-weighted.
+    """
+    curve = amount_cost_curve(y_true, y_score, amounts, review_cost)
+    best = int(np.argmin(curve["cost"].to_numpy()))
+    return _choice_from_row(curve.iloc[best], "amount_cost")
+
+
 def target_recall_threshold(
     y_true: ArrayLike,
     y_score: ArrayLike,
@@ -137,7 +182,10 @@ def target_recall_threshold(
 
 
 def select_threshold(
-    y_true: ArrayLike, y_score: ArrayLike, config: EvaluationConfig
+    y_true: ArrayLike,
+    y_score: ArrayLike,
+    config: EvaluationConfig,
+    amounts: ArrayLike | None = None,
 ) -> ThresholdChoice:
     """Choose the threshold on validation data with the configured strategy.
 
@@ -148,7 +196,9 @@ def select_threshold(
     y_score
         Validation scores.
     config
-        Strategy, unit costs, and target recall.
+        Strategy, unit costs, review cost, and target recall.
+    amounts
+        Validation transaction amounts; required by ``amount_cost``.
 
     Returns
     -------
@@ -158,6 +208,12 @@ def select_threshold(
     c_fp, c_fn = config.cost_false_positive, config.cost_false_negative
     if config.threshold_strategy == "cost":
         return cost_optimal_threshold(y_true, y_score, c_fp, c_fn)
+    if config.threshold_strategy == "amount_cost":
+        if amounts is None:
+            raise ValueError("The amount_cost strategy needs transaction amounts.")
+        return amount_cost_optimal_threshold(
+            y_true, y_score, amounts, config.review_cost
+        )
     return target_recall_threshold(y_true, y_score, config.target_recall, c_fp, c_fn)
 
 
@@ -166,6 +222,7 @@ def evaluate_threshold(
     y_score: ArrayLike,
     choice: ThresholdChoice,
     config: EvaluationConfig,
+    amounts: ArrayLike | None = None,
 ) -> dict[str, float]:
     """Cost report of a fixed threshold on a held-out fold.
 
@@ -178,13 +235,23 @@ def evaluate_threshold(
     choice
         Threshold fitted on the validation fold.
     config
-        Source of the unit costs.
+        Source of the unit and review costs.
+    amounts
+        Transaction amounts of the fold. When given, the amount-weighted cost
+        is reported as well, whatever the strategy.
 
     Returns
     -------
     dict
         :func:`~fraud_detection.evaluation.metrics.cost_report` output plus
-        the ``threshold`` used.
+        the ``threshold`` used, and the
+        :func:`~fraud_detection.evaluation.metrics.amount_cost_report` output
+        when ``amounts`` is given.
     """
-    report = cost_report(y_true, apply_threshold(y_score, choice.threshold), config)
-    return {"threshold": choice.threshold, **report}
+    decisions = apply_threshold(y_score, choice.threshold)
+    report = {"threshold": choice.threshold, **cost_report(y_true, decisions, config)}
+    if amounts is not None:
+        report.update(
+            amount_cost_report(y_true, decisions, amounts, config.review_cost)
+        )
+    return report

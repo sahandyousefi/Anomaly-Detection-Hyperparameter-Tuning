@@ -132,15 +132,17 @@ def load_dataset(config: Config, synthetic_rows: int | None = None) -> pd.DataFr
 
 
 def _fold_report(
-    y: pd.Series, scores: Any, choice: ThresholdChoice, config: Config
+    y: pd.Series,
+    scores: Any,
+    choice: ThresholdChoice,
+    config: Config,
+    amounts: pd.Series,
 ) -> dict[str, float]:
+    decisions = evaluate_threshold(y, scores, choice, config.evaluation, amounts)
     return {
         **ranking_report(y, scores),
         **{f"calibration_{k}": v for k, v in calibration_report(y, scores).items()},
-        **{
-            f"decision_{k}": v
-            for k, v in evaluate_threshold(y, scores, choice, config.evaluation).items()
-        },
+        **{f"decision_{k}": v for k, v in decisions.items()},
     }
 
 
@@ -182,7 +184,12 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         seed=config.seed,
     )
     validation_scores = model.predict_scores(folds.X_validation)
-    choice = select_threshold(folds.y_validation, validation_scores, config.evaluation)
+    choice = select_threshold(
+        folds.y_validation,
+        validation_scores,
+        config.evaluation,
+        split.validation["amount"],
+    )
     test_scores = model.predict_scores(folds.X_test)
     segments = segment_metrics(
         folds.y_test,
@@ -196,8 +203,16 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         model=model,
         features=features,
         threshold=choice,
-        validation=_fold_report(folds.y_validation, validation_scores, choice, config),
-        test=_fold_report(folds.y_test, test_scores, choice, config),
+        validation=_fold_report(
+            folds.y_validation,
+            validation_scores,
+            choice,
+            config,
+            split.validation["amount"],
+        ),
+        test=_fold_report(
+            folds.y_test, test_scores, choice, config, split.test["amount"]
+        ),
         splits=split_summary(split, target),
         schema=FeatureSchema.from_table(
             table, features, config.features, config.data.time_column

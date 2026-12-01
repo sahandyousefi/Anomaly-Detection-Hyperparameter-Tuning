@@ -180,7 +180,12 @@ def _fit_and_score(
     fit_seconds = time.perf_counter() - start
 
     validation_scores = model.predict_scores(folds.X_validation)
-    choice = select_threshold(folds.y_validation, validation_scores, evaluation)
+    choice = select_threshold(
+        folds.y_validation,
+        validation_scores,
+        evaluation,
+        split.validation["amount"],
+    )
     test_scores = model.predict_scores(folds.X_test)
     validation = ranking_report(folds.y_validation, validation_scores)
     test = ranking_report(folds.y_test, test_scores, (0.5, 0.8), (0.5, 0.8))

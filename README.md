@@ -98,7 +98,7 @@ Optuna (Akiba et al., 2019) with the TPE sampler searches each booster's space o
 
 ### Thresholds and evaluation
 
-PR-AUC (average precision) is the primary metric, with the prevalence $\pi$ reported as the value of a random scorer; ROC-AUC is reported but is uninformative at this prevalence (Saito and Rehmsmeier, 2015). The threshold is the minimiser of $C(t)$ on validation, or the highest threshold meeting a target recall. The test fold is then evaluated once at that threshold, reporting the cost normalised by the cheaper trivial policy, recall at fixed precision, and precision at fixed recall. Platt and isotonic calibration are assessed with the Brier score and reliability curves. Test metrics come with block bootstrap intervals that resample whole steps, and the model comparison reports a paired bootstrap interval for the test PR-AUC difference between each candidate and the selected model.
+PR-AUC (average precision) is the primary metric, with the prevalence $\pi$ reported as the value of a random scorer; ROC-AUC is reported but is uninformative at this prevalence (Saito and Rehmsmeier, 2015). The threshold is the minimiser of $C(t)$ on validation, the highest threshold meeting a target recall, or the minimiser of an amount-weighted cost in which a missed fraud costs its amount and each alert a fixed review cost. The test fold is then evaluated once at that threshold, reporting the cost normalised by the cheaper trivial policy, recall at fixed precision, precision at fixed recall, and the same decision metrics per transaction type, amount band, and account-history segment. Platt and isotonic calibration are assessed with the Brier score and reliability curves. Test metrics come with block bootstrap intervals that resample whole steps, and the model comparison reports a paired bootstrap interval for the test PR-AUC difference between each candidate and the selected model.
 
 ### Explanations
 
@@ -251,7 +251,7 @@ The tests use the synthetic generator and hand-built fixtures, never the real fi
 - The balance residuals partly encode how the simulator records balances. Results should be read together with the ablation that removes them.
 - The test period covers a few days and a limited number of frauds. Test metrics should be read with the block bootstrap intervals of `fraud_detection.evaluation.uncertainty`, which resample whole steps.
 - Labels are assumed known for the whole training period; real fraud labels arrive with delay.
-- The cost of a missed fraud does not depend on the amount.
+- The default cost of a missed fraud does not depend on the amount. The amount-weighted alternative assumes that missed funds are not recovered and uses an assumed review cost.
 - Point-in-time features require each account's earlier transactions at scoring time.
 
 ## 11. Documentation

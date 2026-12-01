@@ -44,10 +44,13 @@ model:
     n_jobs: -1
 
 evaluation:
-  threshold_strategy: cost  # cost | target_recall
+  threshold_strategy: cost  # cost | target_recall | amount_cost
   cost_false_positive: 1.0
   cost_false_negative: 25.0
   target_recall: 0.90
+  # amount_cost: a missed fraud costs its amount, every alert costs review_cost
+  # (an assumed figure in the currency of the amount column)
+  review_cost: 100.0
   # Block bootstrap over steps for the test-period intervals of `evaluate`
   bootstrap_resamples: 1000
   confidence_level: 0.95
