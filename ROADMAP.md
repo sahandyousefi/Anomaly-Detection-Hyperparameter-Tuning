@@ -31,6 +31,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |-- tune.py                    # config-driven hyperparameter search
 |   |-- evaluate.py                # config-driven model comparison
 |   |-- backtest.py                # config-driven rolling-origin backtest
+|   |-- label_delay.py             # config-driven label-delay experiment
 |   |-- data/                      # load.py, split.py, resample.py, synthetic.py,
 |   |                              # versioning.py
 |   |-- features/                  # build.py, sequence.py
@@ -40,7 +41,8 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |-- tuning/                    # optuna_search.py, study_plots.py, nested_cv.py
 |   |-- evaluation/                # metrics.py, thresholds.py, calibration.py,
 |   |                              # resampling_comparison.py, model_comparison.py,
-|   |                              # uncertainty.py, segments.py, backtest.py
+|   |                              # uncertainty.py, segments.py, backtest.py,
+|   |                              # label_delay.py
 |   |-- explain/                   # shap_analysis.py, local_explanations.py,
 |   |                              # reason_codes.py, importance_comparison.py,
 |   |                              # stability.py
@@ -102,7 +104,6 @@ These issues drive Phase 1 and must be fixed before any new results are reported
 
 The test period of PaySim covers a few days and a limited number of frauds, so point estimates of test metrics are noisy, and the model card asks for segment-level and drift-aware analyses. This phase adds the inference and the experiments needed to interpret results from a full run.
 
-- [ ] Label-delay experiment: withhold the labels of the most recent training steps and measure the change in test PR-AUC
 - [ ] `fraud-detection report`: assemble metrics, intervals, segment tables, and drift for a training run into one Markdown file
 
 ## Requires the PaySim file
@@ -184,3 +185,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-01: `evaluation/segments.py`: test metrics by transaction type, amount band, and account-history availability, with fraud counts per cell
 - [x] 2026-12-01: Amount-weighted cost (a missed fraud costs its amount, a review costs a fixed amount) as an alternative threshold objective
 - [x] 2026-12-01: Rolling-origin backtest: retrain at successive cutoffs and report metrics per test window, to show how stable performance is over time
+- [x] 2026-12-01: Label-delay experiment: withhold the labels of the most recent training steps and measure the change in test PR-AUC

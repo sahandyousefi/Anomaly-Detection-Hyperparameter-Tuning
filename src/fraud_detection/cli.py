@@ -6,7 +6,14 @@ import argparse
 import logging
 from collections.abc import Sequence
 
-from fraud_detection import __version__, backtest, evaluate, train, tune
+from fraud_detection import (
+    __version__,
+    backtest,
+    evaluate,
+    label_delay,
+    train,
+    tune,
+)
 from fraud_detection.data import versioning
 from fraud_detection.monitoring import drift
 from fraud_detection.serving import batch
@@ -53,6 +60,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backtest.add_arguments(backtest_parser)
     backtest_parser.set_defaults(handler=backtest.run_from_args)
+
+    delay_parser = commands.add_parser(
+        "label-delay", help="Measure the effect of delayed fraud labels."
+    )
+    label_delay.add_arguments(delay_parser)
+    delay_parser.set_defaults(handler=label_delay.run_from_args)
 
     drift_parser = commands.add_parser(
         "drift", help="Feature and score drift (PSI, KS) between two periods."

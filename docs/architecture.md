@@ -85,6 +85,7 @@ The console script `fraud-detection` (`fraud_detection.cli`) exposes one subcomm
 | `train` | Fit, threshold, and evaluate one model | `metrics.json`, `split_summary.csv`, `test_segments.csv`, `artifact/` |
 | `evaluate` | Compare model families on identical folds | Comparison table (CSV and Markdown) |
 | `backtest` | Refit, threshold, and evaluate at successive rolling origins | Per-window table and its spread (CSV and Markdown) |
+| `label-delay` | Refit with the labels of the latest training steps withheld | Test metrics per delay (CSV and Markdown) |
 | `score` | Score a file offline with a saved artifact | Scored rows, summary, optional metrics |
 | `drift` | Compare feature and score distributions between periods | Drift table (CSV and Markdown) |
 
