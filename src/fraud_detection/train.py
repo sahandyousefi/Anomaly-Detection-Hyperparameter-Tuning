@@ -14,8 +14,10 @@ Global random generators are seeded with ``config.seed`` before step 1.
 
 Artifacts written to the output directory are the pickled model, the
 resolved feature list, ``metrics.json`` with validation and test results,
-``split_summary.csv``, and ``artifact/``, a self-contained scoring artifact
-with a versioned feature schema (see :mod:`fraud_detection.serving.artifact`).
+``split_summary.csv``, ``test_segments.csv`` with test metrics by transaction
+type, amount band, and account history, and ``artifact/``, a self-contained
+scoring artifact with a versioned feature schema (see
+:mod:`fraud_detection.serving.artifact`).
 Numbers produced with ``--synthetic-rows`` come from the synthetic generator
 and say nothing about performance on PaySim. With ``--track`` (or
 ``tracking.enabled`` in the config) the run is also logged to MLflow.
@@ -51,6 +53,7 @@ from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.data.versioning import data_fingerprint
 from fraud_detection.evaluation.calibration import calibration_report
 from fraud_detection.evaluation.metrics import ranking_report
+from fraud_detection.evaluation.segments import segment_frame, segment_metrics
 from fraud_detection.evaluation.thresholds import (
     ThresholdChoice,
     evaluate_threshold,
@@ -90,6 +93,9 @@ class TrainingResult:
         Size, positives, and step range of each fold.
     schema
         Versioned input contract of the model.
+    segments
+        Test metrics per transaction type, amount band, and account-history
+        cell, at the validation threshold.
     """
 
     model: FraudModel
@@ -99,6 +105,7 @@ class TrainingResult:
     test: dict[str, float]
     splits: pd.DataFrame
     schema: FeatureSchema
+    segments: pd.DataFrame
 
 
 def load_dataset(config: Config, synthetic_rows: int | None = None) -> pd.DataFrame:
@@ -177,6 +184,14 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
     validation_scores = model.predict_scores(folds.X_validation)
     choice = select_threshold(folds.y_validation, validation_scores, config.evaluation)
     test_scores = model.predict_scores(folds.X_test)
+    segments = segment_metrics(
+        folds.y_test,
+        test_scores,
+        segment_frame(split.test),
+        choice.threshold,
+        config.evaluation.cost_false_positive,
+        config.evaluation.cost_false_negative,
+    )
     return TrainingResult(
         model=model,
         features=features,
@@ -187,6 +202,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         schema=FeatureSchema.from_table(
             table, features, config.features, config.data.time_column
         ),
+        segments=segments,
     )
 
 
@@ -234,6 +250,7 @@ def save_artifacts(
         "features": output_dir / "features.json",
         "metrics": output_dir / "metrics.json",
         "splits": output_dir / "split_summary.csv",
+        "segments": output_dir / "test_segments.csv",
         "artifact": output_dir / "artifact",
     }
     with paths["model"].open("wb") as fh:
@@ -254,6 +271,7 @@ def save_artifacts(
     }
     paths["metrics"].write_text(json.dumps(_json_safe(metrics), indent=2) + "\n")
     result.splits.to_csv(paths["splits"])
+    result.segments.to_csv(paths["segments"], index=False)
     artifact = ModelArtifact(
         model=result.model,
         schema=result.schema,

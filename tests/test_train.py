@@ -3,6 +3,7 @@ import pickle
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 import yaml
 
@@ -53,6 +54,15 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
         assert "calibration_brier" in report
     # The threshold is fitted on validation, so its cost there is reproduced
     assert result.validation["decision_cost"] == pytest.approx(result.threshold.cost)
+    overall = result.segments.iloc[0]
+    assert overall["n"] == result.splits.loc["test", "rows"]
+    assert overall["pr_auc"] == pytest.approx(result.test["pr_auc"])
+    assert set(result.segments["dimension"]) == {
+        "all",
+        "type",
+        "amount_band",
+        "account_history",
+    }
 
 
 def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
@@ -66,6 +76,8 @@ def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
     assert metrics["model"] == "xgboost"
     assert metrics["test"]["pr_auc"] == pytest.approx(result.test["pr_auc"])
     assert json.loads(paths["features"].read_text()) == result.features
+    segments = pd.read_csv(paths["segments"])
+    assert len(segments) == len(result.segments)
 
     with paths["model"].open("rb") as fh:
         model = pickle.load(fh)

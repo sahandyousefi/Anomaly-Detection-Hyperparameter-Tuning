@@ -82,7 +82,7 @@ The console script `fraud-detection` (`fraud_detection.cli`) exposes one subcomm
 |---|---|---|
 | `data pin`, `data verify` | Record or check the content hash of the raw file | Manifest in `data/` (tracked, unlike `data/raw/`) |
 | `tune` | Hyperparameter search on the tuning period | `best_params.yaml`, study database, figures |
-| `train` | Fit, threshold, and evaluate one model | `metrics.json`, `split_summary.csv`, `artifact/` |
+| `train` | Fit, threshold, and evaluate one model | `metrics.json`, `split_summary.csv`, `test_segments.csv`, `artifact/` |
 | `evaluate` | Compare model families on identical folds | Comparison table (CSV and Markdown) |
 | `score` | Score a file offline with a saved artifact | Scored rows, summary, optional metrics |
 | `drift` | Compare feature and score distributions between periods | Drift table (CSV and Markdown) |
