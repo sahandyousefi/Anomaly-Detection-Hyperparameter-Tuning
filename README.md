@@ -98,7 +98,7 @@ Optuna (Akiba et al., 2019) with the TPE sampler searches each booster's space o
 
 ### Thresholds and evaluation
 
-PR-AUC (average precision) is the primary metric, with the prevalence $\pi$ reported as the value of a random scorer; ROC-AUC is reported but is uninformative at this prevalence (Saito and Rehmsmeier, 2015). The threshold is the minimiser of $C(t)$ on validation, the highest threshold meeting a target recall, or the minimiser of an amount-weighted cost in which a missed fraud costs its amount and each alert a fixed review cost. The test fold is then evaluated once at that threshold, reporting the cost normalised by the cheaper trivial policy, recall at fixed precision, precision at fixed recall, and the same decision metrics per transaction type, amount band, and account-history segment. Platt and isotonic calibration are assessed with the Brier score and reliability curves. Test metrics come with block bootstrap intervals that resample whole steps, and the model comparison reports a paired bootstrap interval for the test PR-AUC difference between each candidate and the selected model.
+PR-AUC (average precision) is the primary metric, with the prevalence $\pi$ reported as the value of a random scorer; ROC-AUC is reported but is uninformative at this prevalence (Saito and Rehmsmeier, 2015). The threshold is the minimiser of $C(t)$ on validation, the highest threshold meeting a target recall, or the minimiser of an amount-weighted cost in which a missed fraud costs its amount and each alert a fixed review cost. The test fold is then evaluated once at that threshold, reporting the cost normalised by the cheaper trivial policy, recall at fixed precision, precision at fixed recall, and the same decision metrics per transaction type, amount band, and account-history segment. Platt and isotonic calibration are assessed with the Brier score and reliability curves. A rolling-origin backtest refits the model at successive cutoffs and reports the test metrics of each window. Test metrics come with block bootstrap intervals that resample whole steps, and the model comparison reports a paired bootstrap interval for the test PR-AUC difference between each candidate and the selected model.
 
 ### Explanations
 
@@ -158,7 +158,7 @@ The core install covers data handling, features, XGBoost, evaluation, and SHAP. 
 
 ## 7. Usage
 
-All commands read `configs/default.yaml` unless `--config` is given. Add `--synthetic-rows 50000` to any training, tuning, or evaluation command to run on generated data.
+All commands read `configs/default.yaml` unless `--config` is given. Add `--synthetic-rows 50000` to any training, tuning, evaluation, or backtest command to run on generated data.
 
 ```bash
 fraud-detection data pin                     # record the SHA-256 of the raw file
@@ -166,6 +166,7 @@ fraud-detection train --output artifacts/model
 fraud-detection tune --output artifacts/tuning --n-trials 50
 fraud-detection train --params artifacts/tuning/best_params.yaml --output artifacts/model_tuned
 fraud-detection evaluate --output artifacts/evaluation
+fraud-detection backtest --windows 4 --test-steps 48 --output artifacts/backtest
 fraud-detection score --artifact artifacts/model/artifact \
     --input data/raw/PS_20174392719_1491204439457_log.csv --start-step 650
 fraud-detection drift --help

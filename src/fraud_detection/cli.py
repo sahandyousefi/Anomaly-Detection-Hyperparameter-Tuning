@@ -6,7 +6,7 @@ import argparse
 import logging
 from collections.abc import Sequence
 
-from fraud_detection import __version__, evaluate, train, tune
+from fraud_detection import __version__, backtest, evaluate, train, tune
 from fraud_detection.data import versioning
 from fraud_detection.monitoring import drift
 from fraud_detection.serving import batch
@@ -47,6 +47,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate.add_arguments(evaluate_parser)
     evaluate_parser.set_defaults(handler=evaluate.run_from_args)
+
+    backtest_parser = commands.add_parser(
+        "backtest", help="Refit and evaluate at successive rolling origins."
+    )
+    backtest.add_arguments(backtest_parser)
+    backtest_parser.set_defaults(handler=backtest.run_from_args)
 
     drift_parser = commands.add_parser(
         "drift", help="Feature and score drift (PSI, KS) between two periods."

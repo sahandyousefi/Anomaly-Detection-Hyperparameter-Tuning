@@ -143,6 +143,30 @@ def time_split(
     bounds = compute_step_boundaries(
         int(steps.min()), int(steps.max()), split, gap_steps
     )
+    return split_by_boundaries(df, bounds, time_column)
+
+
+def split_by_boundaries(
+    df: pd.DataFrame, bounds: StepBoundaries, time_column: str = "step"
+) -> TimeSplit:
+    """Select the rows of each fold from explicit step boundaries.
+
+    Parameters
+    ----------
+    df
+        Transaction table.
+    bounds
+        Inclusive step range of each fold. Rows outside every range are
+        dropped.
+    time_column
+        Integer time index used for ordering.
+
+    Returns
+    -------
+    TimeSplit
+        Folds as copies of the input rows, with the original index kept.
+    """
+    steps = df[time_column].to_numpy()
     parts = {
         name: df.loc[(steps >= start) & (steps <= end)].copy()
         for name, (start, end) in bounds.ranges().items()

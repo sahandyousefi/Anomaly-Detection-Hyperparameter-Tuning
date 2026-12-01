@@ -159,6 +159,10 @@ normalised by $\min\big(\sum_{i : y_i = 1} a_i,\ c_R \, n\big)$. It is set by `e
 
 The test fold is then scored once at $t^\ast$. All strategies assume that the score distribution and prevalence of the test period resemble those of the validation period; drift moves the realised cost and recall away from their validation values.
 
+### Stability over time
+
+A single chronological split gives one test period. The rolling-origin backtest (`fraud-detection backtest`, Tashman, 2000) repeats the protocol at $K$ successive origins. The last $K h$ steps are cut into consecutive test windows of $h$ steps; for the window starting at step $o_k$, validation covers $[o_k - v, o_k - 1]$ and training every earlier step, so the training period expands with $k$. In each window the model is refitted, the threshold is chosen on validation, and the test window is scored once. The command reports PR-AUC, recall, precision, and normalised cost per window, and their mean, standard deviation, and range over windows. Successive windows share most of their training data, so the per-window values are not independent and their standard deviation is not a standard error. Windows whose training or validation period lacks fraud are reported as skipped. Because PaySim activity is concentrated in the first part of the month, late windows hold few transactions.
+
 ### Calibration
 
 Platt scaling (Platt, 1999) and isotonic regression (Zadrozny and Elkan, 2002) are fitted on held-out scores. Calibration is assessed with the Brier score (Brier, 1950), its skill relative to the constant prediction $\pi$, and reliability curves.
@@ -266,6 +270,8 @@ Prokhorenkova, L., Gusev, G., Vorobev, A., Dorogush, A. V., and Gulin, A. (2018)
 Saito, T., and Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLoS ONE*, 10(3), e0118432.
 
 Siddiqi, N. (2006). *Credit Risk Scorecards: Developing and Implementing Intelligent Credit Scoring*. Wiley.
+
+Tashman, L. J. (2000). Out-of-sample tests of forecasting accuracy: An analysis and review. *International Journal of Forecasting*, 16(4), 437-450.
 
 Varma, S., and Simon, R. (2006). Bias in error estimation when using cross-validation for model selection. *BMC Bioinformatics*, 7, 91.
 
