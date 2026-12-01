@@ -104,7 +104,7 @@ These issues drive Phase 1 and must be fixed before any new results are reported
 
 The test period of PaySim covers a few days and a limited number of frauds, so point estimates of test metrics are noisy, and the model card asks for segment-level and drift-aware analyses. This phase adds the inference and the experiments needed to interpret results from a full run.
 
-- [ ] `fraud-detection report`: assemble metrics, intervals, segment tables, and drift for a training run into one Markdown file
+- [ ] `fraud-detection report`: assemble the metrics, intervals, segment tables, and drift of a training run, plus backtest and label-delay tables when present, into one Markdown file
 
 ## Requires the PaySim file
 
@@ -186,3 +186,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-01: Amount-weighted cost (a missed fraud costs its amount, a review costs a fixed amount) as an alternative threshold objective
 - [x] 2026-12-01: Rolling-origin backtest: retrain at successive cutoffs and report metrics per test window, to show how stable performance is over time
 - [x] 2026-12-01: Label-delay experiment: withhold the labels of the most recent training steps and measure the change in test PR-AUC
+- [x] 2026-12-01: Training run writes the inputs of the run report: block bootstrap intervals of the test metrics (`test_intervals.csv`) and validation-to-test drift of every feature and of the score (`validation_test_drift.csv`)

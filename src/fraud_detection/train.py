@@ -15,8 +15,11 @@ Global random generators are seeded with ``config.seed`` before step 1.
 Artifacts written to the output directory are the pickled model, the
 resolved feature list, ``metrics.json`` with validation and test results,
 ``split_summary.csv``, ``test_segments.csv`` with test metrics by transaction
-type, amount band, and account history, and ``artifact/``, a self-contained
-scoring artifact with a versioned feature schema (see
+type, amount band, and account history, ``validation_test_drift.csv`` with the
+shift of every feature and of the score from validation to test,
+``test_intervals.csv`` with block bootstrap intervals of the test metrics (when
+``evaluation.bootstrap_resamples`` is positive), and ``artifact/``, a
+self-contained scoring artifact with a versioned feature schema (see
 :mod:`fraud_detection.serving.artifact`).
 Numbers produced with ``--synthetic-rows`` come from the synthetic generator
 and say nothing about performance on PaySim. With ``--track`` (or
@@ -59,8 +62,10 @@ from fraud_detection.evaluation.thresholds import (
     evaluate_threshold,
     select_threshold,
 )
+from fraud_detection.evaluation.uncertainty import bootstrap_metrics
 from fraud_detection.features.build import build_features, feature_columns
 from fraud_detection.models.base import FraudModel, fit_model
+from fraud_detection.monitoring.drift import SCORE_COLUMN, drift_report
 from fraud_detection.reproducibility import environment_info, seed_everything
 from fraud_detection.serving.artifact import (
     FeatureSchema,
@@ -96,6 +101,12 @@ class TrainingResult:
     segments
         Test metrics per transaction type, amount band, and account-history
         cell, at the validation threshold.
+    drift
+        PSI and KS statistics of every feature and of the score, with the
+        validation fold as reference and the test fold as current.
+    intervals
+        Block bootstrap intervals of the test metrics, or ``None`` when
+        ``evaluation.bootstrap_resamples`` is zero.
     """
 
     model: FraudModel
@@ -106,6 +117,8 @@ class TrainingResult:
     splits: pd.DataFrame
     schema: FeatureSchema
     segments: pd.DataFrame
+    drift: pd.DataFrame
+    intervals: pd.DataFrame | None = None
 
 
 def load_dataset(config: Config, synthetic_rows: int | None = None) -> pd.DataFrame:
@@ -191,13 +204,31 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         split.validation["amount"],
     )
     test_scores = model.predict_scores(folds.X_test)
+    evaluation = config.evaluation
     segments = segment_metrics(
         folds.y_test,
         test_scores,
         segment_frame(split.test),
         choice.threshold,
-        config.evaluation.cost_false_positive,
-        config.evaluation.cost_false_negative,
+        evaluation.cost_false_positive,
+        evaluation.cost_false_negative,
+    )
+    intervals = None
+    if evaluation.bootstrap_resamples > 0:
+        intervals = bootstrap_metrics(
+            folds.y_test,
+            test_scores,
+            split.test[config.data.time_column],
+            choice.threshold,
+            evaluation.cost_false_positive,
+            evaluation.cost_false_negative,
+            n_resamples=evaluation.bootstrap_resamples,
+            confidence=evaluation.confidence_level,
+            seed=config.seed,
+        )
+    drift = drift_report(
+        folds.X_validation.assign(**{SCORE_COLUMN: validation_scores}),
+        folds.X_test.assign(**{SCORE_COLUMN: test_scores}),
     )
     return TrainingResult(
         model=model,
@@ -218,6 +249,8 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
             table, features, config.features, config.data.time_column
         ),
         segments=segments,
+        drift=drift,
+        intervals=intervals,
     )
 
 
@@ -266,6 +299,7 @@ def save_artifacts(
         "metrics": output_dir / "metrics.json",
         "splits": output_dir / "split_summary.csv",
         "segments": output_dir / "test_segments.csv",
+        "drift": output_dir / "validation_test_drift.csv",
         "artifact": output_dir / "artifact",
     }
     with paths["model"].open("wb") as fh:
@@ -287,6 +321,10 @@ def save_artifacts(
     paths["metrics"].write_text(json.dumps(_json_safe(metrics), indent=2) + "\n")
     result.splits.to_csv(paths["splits"])
     result.segments.to_csv(paths["segments"], index=False)
+    result.drift.to_csv(paths["drift"])
+    if result.intervals is not None:
+        paths["intervals"] = output_dir / "test_intervals.csv"
+        result.intervals.to_csv(paths["intervals"], index_label="metric")
     artifact = ModelArtifact(
         model=result.model,
         schema=result.schema,

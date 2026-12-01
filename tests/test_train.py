@@ -63,6 +63,12 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
         "amount_band",
         "account_history",
     }
+    assert set(result.drift.index) == {*result.features, "score"}
+    assert result.drift["psi"].ge(0).all()
+    # The default config asks for bootstrap intervals of the test metrics
+    intervals = result.intervals
+    assert intervals.loc["pr_auc", "estimate"] == pytest.approx(result.test["pr_auc"])
+    assert (intervals["lower"] <= intervals["upper"]).all()
 
 
 def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
@@ -78,6 +84,10 @@ def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
     assert json.loads(paths["features"].read_text()) == result.features
     segments = pd.read_csv(paths["segments"])
     assert len(segments) == len(result.segments)
+    drift = pd.read_csv(paths["drift"], index_col="variable")
+    assert list(drift.index) == list(result.drift.index)
+    intervals = pd.read_csv(paths["intervals"], index_col="metric")
+    assert list(intervals.index) == list(result.intervals.index)
 
     with paths["model"].open("rb") as fh:
         model = pickle.load(fh)
