@@ -42,7 +42,7 @@ endif
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-all data data-verify train train-tuned tune evaluate backtest \
-	label-delay score test \
+	label-delay report score test \
 	lint format check smoke serve docker-build docker-up clean
 
 help:  ## List the available targets
@@ -86,6 +86,13 @@ backtest: $(DATA_DEP)  ## Refit and evaluate at successive rolling origins
 
 label-delay: $(DATA_DEP)  ## Test PR-AUC when recent training labels are withheld
 	$(CLI) label-delay --config $(CONFIG) --output $(ARTIFACTS)/label_delay $(DATA_ARGS)
+
+# Backtest and label-delay tables are included when their directories exist
+report:  ## Markdown report of the training run in ARTIFACTS/model
+	@test -f $(ARTIFACTS)/model/metrics.json || { echo "Run make train first"; exit 1; }
+	$(CLI) report --run $(ARTIFACTS)/model \
+		$$(test -d $(ARTIFACTS)/backtest && echo --backtest $(ARTIFACTS)/backtest) \
+		$$(test -d $(ARTIFACTS)/label_delay && echo --label-delay $(ARTIFACTS)/label_delay)
 
 score:  ## Score SCORE_INPUT offline with MODEL_ARTIFACT (START_STEP, END_STEP, REASONS)
 	@test -f $(MODEL_ARTIFACT)/manifest.json || { echo "Run make train first"; exit 1; }

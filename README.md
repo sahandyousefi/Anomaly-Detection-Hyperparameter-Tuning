@@ -167,7 +167,9 @@ fraud-detection tune --output artifacts/tuning --n-trials 50
 fraud-detection train --params artifacts/tuning/best_params.yaml --output artifacts/model_tuned
 fraud-detection evaluate --output artifacts/evaluation
 fraud-detection backtest --windows 4 --test-steps 48 --output artifacts/backtest
-fraud-detection label-delay --delays 0 24 48 96 --treatment drop
+fraud-detection label-delay --delays 0 24 48 96 --treatment drop --output artifacts/label_delay
+fraud-detection report --run artifacts/model --backtest artifacts/backtest \
+    --label-delay artifacts/label_delay      # writes artifacts/model/report.md
 fraud-detection score --artifact artifacts/model/artifact \
     --input data/raw/PS_20174392719_1491204439457_log.csv --start-step 650
 fraud-detection drift --help

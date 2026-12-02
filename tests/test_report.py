@@ -1,0 +1,134 @@
+import json
+from pathlib import Path
+
+import pandas as pd
+import pytest
+import yaml
+
+from fraud_detection import cli
+from fraud_detection.report import build_report, drift_section
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="module")
+def config_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["paths"] = {
+        "raw_data": "data/missing.csv",
+        "artifacts": "artifacts",
+        "figures": "figures",
+    }
+    raw["model"]["params"] = {
+        "n_estimators": 40,
+        "learning_rate": 0.3,
+        "max_depth": 3,
+        "n_jobs": 1,
+    }
+    raw["resampling"] = {"method": "class_weight", "sampling_strategy": 0.1}
+    raw["evaluation"]["bootstrap_resamples"] = 50
+    path = tmp_path_factory.mktemp("configs") / "experiment.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    return path
+
+
+@pytest.fixture(scope="module")
+def outputs(config_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("artifacts")
+    common = ["--config", str(config_path), "--synthetic-rows", "12000"]
+    assert cli.main(["train", *common, "--output", str(root / "model")]) == 0
+    delay = ["--delays", "0", "24", "--output", str(root / "label_delay")]
+    assert cli.main(["label-delay", *common, *delay]) == 0
+    return root
+
+
+def test_report_covers_training_outputs(outputs: Path) -> None:
+    report = build_report(outputs / "model")
+    for heading in (
+        "## Provenance",
+        "## Folds",
+        "## Metrics at the validation threshold",
+        "## Block bootstrap intervals of the test metrics",
+        "## Test metrics by segment",
+        "## Validation-to-test drift",
+    ):
+        assert heading in report
+    assert "## Label delay" not in report
+    assert "## Rolling-origin backtest" not in report
+
+
+def test_synthetic_run_is_labelled(outputs: Path) -> None:
+    report = build_report(outputs / "model")
+    assert "synthetic generator" in report.splitlines()[2]
+
+
+def test_report_restates_recorded_numbers(outputs: Path) -> None:
+    metrics = json.loads((outputs / "model" / "metrics.json").read_text())
+    report = build_report(outputs / "model")
+    line = next(r for r in report.splitlines() if r.startswith("| pr_auc |"))
+    validation, test = line.strip("|").split("|")[1:3]
+    assert float(validation) == pytest.approx(metrics["validation"]["pr_auc"], 1e-3)
+    assert float(test) == pytest.approx(metrics["test"]["pr_auc"], 1e-3)
+
+
+def test_optional_sections_included(outputs: Path) -> None:
+    report = build_report(
+        outputs / "model", outputs / "missing_backtest", outputs / "label_delay"
+    )
+    assert "## Label delay" in report
+    assert "| delay_steps |" in report
+    assert "## Rolling-origin backtest" not in report
+
+
+def test_backtest_section(outputs: Path, tmp_path: Path) -> None:
+    windows = pd.DataFrame(
+        {"window": [1, 2], "pr_auc": [0.4, 0.6], "status": ["evaluated"] * 2}
+    )
+    summary = pd.DataFrame(
+        {"metric": ["pr_auc"], "mean": [0.5], "std": [0.14], "windows": [2]}
+    )
+    windows.to_csv(tmp_path / "backtest.csv", index=False)
+    summary.to_csv(tmp_path / "backtest_summary.csv", index=False)
+    report = build_report(outputs / "model", backtest_dir=tmp_path)
+    assert "### Windows" in report
+    assert "### Spread over evaluated windows" in report
+    assert "| 2 | 0.6 | evaluated |" in report
+
+
+def test_drift_section_puts_score_first_and_ranks_by_psi() -> None:
+    drift = pd.DataFrame(
+        {
+            "psi": [0.02, 0.3, 0.12, 0.01],
+            "ks_statistic": [0.1, 0.4, 0.2, 0.05],
+            "missing_reference": 0.0,
+            "missing_current": 0.0,
+            "status": ["stable", "significant", "moderate", "stable"],
+        },
+        index=pd.Index(["score", "a", "b", "c"], name="variable"),
+    )
+    text = drift_section(drift, n_rows=2)
+    rows = [r.split("|")[1].strip() for r in text.splitlines() if r.startswith("| ")]
+    assert rows[1:] == ["score", "a", "b"]
+    assert "1 significant, 1 moderate, 2 stable" in text
+
+
+def test_missing_metrics_raises(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="fraud-detection train"):
+        build_report(tmp_path)
+
+
+def test_cli_report_writes_file(outputs: Path, tmp_path: Path) -> None:
+    target = tmp_path / "reports" / "run.md"
+    code = cli.main(
+        [
+            "report",
+            "--run",
+            str(outputs / "model"),
+            "--label-delay",
+            str(outputs / "label_delay"),
+            "--output",
+            str(target),
+        ]
+    )
+    assert code == 0
+    assert target.read_text().startswith("# Training run report\n")

@@ -1,0 +1,273 @@
+"""Markdown report of a training run.
+
+Collects the files written by ``fraud-detection train`` into one document:
+provenance (data source and digest, package version, model, seed), fold
+sizes, validation and test metrics at the chosen threshold, block bootstrap
+intervals, test metrics by segment, and validation-to-test drift. Tables from
+``fraud-detection backtest`` and ``fraud-detection label-delay`` are appended
+when their output directories are given.
+
+The report only restates numbers already on disk. A run on synthetic data is
+labelled as such at the top of the document.
+
+Usage::
+
+    fraud-detection report --run artifacts/model
+    fraud-detection report --run artifacts/model --backtest artifacts/backtest
+    fraud-detection report --run artifacts/model --output reports/run_report.md
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from fraud_detection.evaluate import markdown_table
+from fraud_detection.monitoring.drift import SCORE_COLUMN
+
+logger = logging.getLogger(__name__)
+
+HEADLINE_METRICS: tuple[str, ...] = (
+    "n",
+    "positives",
+    "prevalence",
+    "pr_auc",
+    "roc_auc",
+    "recall@p0.9",
+    "precision@r0.8",
+    "decision_precision",
+    "decision_recall",
+    "decision_normalized_cost",
+    "calibration_brier",
+    "calibration_ece",
+)
+DRIFT_ROWS = 10
+
+SYNTHETIC_NOTICE = (
+    "> These numbers come from the synthetic generator. They test the pipeline"
+    " and say nothing about performance on PaySim.\n"
+)
+
+
+def _read_csv(path: Path, index_col: str | None = None) -> pd.DataFrame | None:
+    if not path.is_file():
+        return None
+    return pd.read_csv(path, index_col=index_col)
+
+
+def provenance_section(metrics: dict[str, Any]) -> str:
+    """Data source, code version, and model settings of the run."""
+    threshold = metrics.get("threshold", {})
+    source = "synthetic generator" if metrics.get("synthetic_data") else "PaySim file"
+    rows = {
+        "Data source": source,
+        "Data SHA-256": metrics.get("data_sha256") or "not recorded",
+        "Package version": metrics.get("package_version", "unknown"),
+        "Model": metrics.get("model", "unknown"),
+        "Model parameters": json.dumps(metrics.get("model_params", {})),
+        "Resampling": json.dumps(metrics.get("resampling", {})),
+        "Seed": metrics.get("seed", "unknown"),
+        "Threshold strategy": threshold.get("strategy", "unknown"),
+        "Threshold": _format_value(threshold.get("threshold")),
+    }
+    lines = ["| Item | Value |", "|---|---|"]
+    lines += [f"| {key} | {value} |" for key, value in rows.items()]
+    return "\n".join(lines) + "\n"
+
+
+def _format_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return f"{value:.4g}"
+    return str(value)
+
+
+def metrics_section(metrics: dict[str, Any]) -> str:
+    """Headline metrics of the validation and test folds side by side."""
+    table = pd.DataFrame(
+        {
+            fold: [metrics.get(fold, {}).get(name) for name in HEADLINE_METRICS]
+            for fold in ("validation", "test")
+        },
+        index=pd.Index(HEADLINE_METRICS, name="metric"),
+    ).astype(float)
+    return markdown_table(table)
+
+
+def drift_section(drift: pd.DataFrame, n_rows: int = DRIFT_ROWS) -> str:
+    """Score drift and the features with the largest PSI.
+
+    Parameters
+    ----------
+    drift
+        Contents of ``validation_test_drift.csv``, indexed by variable.
+    n_rows
+        Number of features listed, in decreasing order of PSI.
+
+    Returns
+    -------
+    str
+        Markdown with a status count and a table of the score and the top
+        features.
+    """
+    counts = drift["status"].value_counts()
+    features = drift.drop(index=SCORE_COLUMN, errors="ignore")
+    top = features.sort_values("psi", ascending=False).head(n_rows)
+    listed = f"the {len(top)} features with the largest PSI"
+    if SCORE_COLUMN in drift.index:
+        top = pd.concat([drift.loc[[SCORE_COLUMN]], top])
+        listed = "the score and " + listed
+    columns = ["psi", "ks_statistic", "missing_reference", "missing_current", "status"]
+    summary = (
+        f"{len(drift)} variables: {counts.get('significant', 0)} significant, "
+        f"{counts.get('moderate', 0)} moderate, {counts.get('stable', 0)} stable. "
+        f"The table lists {listed}.\n\n"
+    )
+    return summary + markdown_table(top[columns])
+
+
+def backtest_section(backtest_dir: Path) -> str | None:
+    """Per-window table and spread of the rolling-origin backtest, if present."""
+    windows = _read_csv(backtest_dir / "backtest.csv", index_col="window")
+    if windows is None:
+        return None
+    parts = ["### Windows\n", markdown_table(windows)]
+    summary = _read_csv(backtest_dir / "backtest_summary.csv", index_col="metric")
+    if summary is not None:
+        parts += ["### Spread over evaluated windows\n", markdown_table(summary)]
+    return "\n".join(parts)
+
+
+def label_delay_section(label_delay_dir: Path) -> str | None:
+    """Table of the label-delay experiment, if present."""
+    table = _read_csv(label_delay_dir / "label_delay.csv", index_col="delay_steps")
+    return None if table is None else markdown_table(table)
+
+
+def build_report(
+    run_dir: Path,
+    backtest_dir: Path | None = None,
+    label_delay_dir: Path | None = None,
+) -> str:
+    """Assemble the Markdown report of a training run.
+
+    Parameters
+    ----------
+    run_dir
+        Output directory of ``fraud-detection train``; must hold
+        ``metrics.json``.
+    backtest_dir, label_delay_dir
+        Output directories of the backtest and label-delay commands. Missing
+        directories or files are skipped.
+
+    Returns
+    -------
+    str
+        The report as Markdown.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``metrics.json`` is not in ``run_dir``.
+    """
+    metrics_path = run_dir / "metrics.json"
+    if not metrics_path.is_file():
+        raise FileNotFoundError(
+            f"{metrics_path} not found; run `fraud-detection train` first"
+        )
+    metrics = json.loads(metrics_path.read_text())
+    sections = ["# Training run report\n"]
+    if metrics.get("synthetic_data"):
+        sections.append(SYNTHETIC_NOTICE)
+    sections += ["## Provenance\n", provenance_section(metrics)]
+
+    splits = _read_csv(run_dir / "split_summary.csv", index_col="fold")
+    if splits is not None:
+        sections += ["## Folds\n", markdown_table(splits)]
+    sections += [
+        "## Metrics at the validation threshold\n",
+        metrics_section(metrics),
+    ]
+    intervals = _read_csv(run_dir / "test_intervals.csv", index_col="metric")
+    if intervals is not None:
+        sections += [
+            "## Block bootstrap intervals of the test metrics\n",
+            markdown_table(intervals),
+        ]
+    segments = _read_csv(run_dir / "test_segments.csv", index_col="dimension")
+    if segments is not None:
+        sections += ["## Test metrics by segment\n", markdown_table(segments)]
+    drift = _read_csv(run_dir / "validation_test_drift.csv", index_col="variable")
+    if drift is not None:
+        sections += ["## Validation-to-test drift\n", drift_section(drift)]
+
+    optional = (
+        ("Rolling-origin backtest", backtest_dir, backtest_section),
+        ("Label delay", label_delay_dir, label_delay_section),
+    )
+    for title, directory, render in optional:
+        if directory is None:
+            continue
+        body = render(directory)
+        if body is None:
+            logger.warning("No %s output in %s; section skipped", title, directory)
+            continue
+        sections += [f"## {title}\n", body]
+    return "\n".join(sections).rstrip("\n") + "\n"
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register the options of the ``report`` command."""
+    parser.add_argument(
+        "--run",
+        type=Path,
+        required=True,
+        help="Output directory of a training run (holds metrics.json).",
+    )
+    parser.add_argument(
+        "--backtest",
+        type=Path,
+        default=None,
+        help="Output directory of `fraud-detection backtest`.",
+    )
+    parser.add_argument(
+        "--label-delay",
+        type=Path,
+        default=None,
+        help="Output directory of `fraud-detection label-delay`.",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Report file (default: <run>/report.md).",
+    )
+
+
+def run_from_args(args: argparse.Namespace) -> int:
+    """Execute the ``report`` command from parsed arguments."""
+    report = build_report(args.run, args.backtest, args.label_delay)
+    output = args.output or args.run / "report.md"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(report)
+    logger.info("Report written to %s", output)
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point for ``python -m fraud_detection.report``."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    add_arguments(parser)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    return run_from_args(parser.parse_args(argv))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

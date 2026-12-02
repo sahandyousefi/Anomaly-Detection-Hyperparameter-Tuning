@@ -11,6 +11,7 @@ from fraud_detection import (
     backtest,
     evaluate,
     label_delay,
+    report,
     train,
     tune,
 )
@@ -66,6 +67,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     label_delay.add_arguments(delay_parser)
     delay_parser.set_defaults(handler=label_delay.run_from_args)
+
+    report_parser = commands.add_parser(
+        "report", help="Assemble the outputs of a training run into Markdown."
+    )
+    report.add_arguments(report_parser)
+    report_parser.set_defaults(handler=report.run_from_args)
 
     drift_parser = commands.add_parser(
         "drift", help="Feature and score drift (PSI, KS) between two periods."
