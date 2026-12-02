@@ -112,6 +112,14 @@ def test_drift_section_puts_score_first_and_ranks_by_psi() -> None:
     assert "1 significant, 1 moderate, 2 stable" in text
 
 
+def test_figure_links_are_relative_to_the_report(outputs: Path) -> None:
+    report = build_report(outputs / "model")
+    link = "![Precision-recall curve of the test fold](figures/precision_recall.png)"
+    assert link in report
+    elsewhere = build_report(outputs / "model", link_base=outputs / "reports")
+    assert "(../model/figures/reliability.png)" in elsewhere
+
+
 def test_missing_metrics_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="fraud-detection train"):
         build_report(tmp_path)

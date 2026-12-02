@@ -1,8 +1,10 @@
 import numpy as np
 import pytest
+from matplotlib.figure import Figure
 
 from fraud_detection.evaluation.metrics import (
     OperatingPoint,
+    plot_precision_recall,
     pr_auc,
     precision_at_recall,
     ranking_report,
@@ -109,3 +111,22 @@ def test_ranking_report_keys_and_values() -> None:
     assert report["threshold@p0.8"] == 0.8
     assert report["precision@r0.5"] == 1.0
     assert report["threshold@r0.5"] == 0.8
+
+
+def test_plot_precision_recall_marks_operating_point(tmp_path) -> None:
+    point = OperatingPoint(threshold=0.6, precision=0.75, recall=1.0)
+    fig = plot_precision_recall(Y, S, point, label="test")
+    assert isinstance(fig, Figure)
+    ax = fig.axes[0]
+    # curve, prevalence line, operating point
+    assert len(ax.lines) == 3
+    np.testing.assert_allclose(ax.lines[2].get_xydata(), [[1.0, 0.75]])
+    assert "AP 0.917" in ax.get_legend().get_texts()[0].get_text()
+    fig.savefig(tmp_path / "pr.png")
+    assert (tmp_path / "pr.png").stat().st_size > 0
+
+
+def test_plot_precision_recall_skips_undefined_point() -> None:
+    point = OperatingPoint(threshold=float("inf"), precision=float("nan"), recall=0.0)
+    fig = plot_precision_recall(Y, S, point)
+    assert len(fig.axes[0].lines) == 2

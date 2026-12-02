@@ -18,7 +18,9 @@ resolved feature list, ``metrics.json`` with validation and test results,
 type, amount band, and account history, ``validation_test_drift.csv`` with the
 shift of every feature and of the score from validation to test,
 ``test_intervals.csv`` with block bootstrap intervals of the test metrics (when
-``evaluation.bootstrap_resamples`` is positive), and ``artifact/``, a
+``evaluation.bootstrap_resamples`` is positive), ``figures/`` with the test
+precision-recall curve at the chosen threshold and the test reliability
+diagram, and ``artifact/``, a
 self-contained scoring artifact with a versioned feature schema (see
 :mod:`fraud_detection.serving.artifact`).
 Numbers produced with ``--synthetic-rows`` come from the synthetic generator
@@ -41,11 +43,12 @@ import logging
 import math
 import pickle
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from matplotlib.figure import Figure
 
 from fraud_detection import __version__
 from fraud_detection.config import Config, load_config, load_model_override
@@ -54,8 +57,15 @@ from fraud_detection.data.resample import prepare_modeling_folds
 from fraud_detection.data.split import split_summary, time_split
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.data.versioning import data_fingerprint
-from fraud_detection.evaluation.calibration import calibration_report
-from fraud_detection.evaluation.metrics import ranking_report
+from fraud_detection.evaluation.calibration import (
+    calibration_report,
+    plot_reliability,
+)
+from fraud_detection.evaluation.metrics import (
+    OperatingPoint,
+    plot_precision_recall,
+    ranking_report,
+)
 from fraud_detection.evaluation.segments import segment_frame, segment_metrics
 from fraud_detection.evaluation.thresholds import (
     ThresholdChoice,
@@ -107,6 +117,9 @@ class TrainingResult:
     intervals
         Block bootstrap intervals of the test metrics, or ``None`` when
         ``evaluation.bootstrap_resamples`` is zero.
+    figures
+        Test-fold diagnostics by file stem: ``precision_recall`` and
+        ``reliability``.
     """
 
     model: FraudModel
@@ -119,6 +132,7 @@ class TrainingResult:
     segments: pd.DataFrame
     drift: pd.DataFrame
     intervals: pd.DataFrame | None = None
+    figures: dict[str, Figure] = field(default_factory=dict)
 
 
 def load_dataset(config: Config, synthetic_rows: int | None = None) -> pd.DataFrame:
@@ -156,6 +170,18 @@ def _fold_report(
         **ranking_report(y, scores),
         **{f"calibration_{k}": v for k, v in calibration_report(y, scores).items()},
         **{f"decision_{k}": v for k, v in decisions.items()},
+    }
+
+
+def _test_figures(
+    y: pd.Series, scores: Any, threshold: float, test: dict[str, float]
+) -> dict[str, Figure]:
+    point = OperatingPoint(
+        threshold, test["decision_precision"], test["decision_recall"]
+    )
+    return {
+        "precision_recall": plot_precision_recall(y, scores, point, label="test"),
+        "reliability": plot_reliability({"test": (y, scores)}),
     }
 
 
@@ -204,6 +230,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         split.validation["amount"],
     )
     test_scores = model.predict_scores(folds.X_test)
+    test = _fold_report(folds.y_test, test_scores, choice, config, split.test["amount"])
     evaluation = config.evaluation
     segments = segment_metrics(
         folds.y_test,
@@ -241,9 +268,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
             config,
             split.validation["amount"],
         ),
-        test=_fold_report(
-            folds.y_test, test_scores, choice, config, split.test["amount"]
-        ),
+        test=test,
         splits=split_summary(split, target),
         schema=FeatureSchema.from_table(
             table, features, config.features, config.data.time_column
@@ -251,6 +276,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         segments=segments,
         drift=drift,
         intervals=intervals,
+        figures=_test_figures(folds.y_test, test_scores, choice.threshold, test),
     )
 
 
@@ -270,7 +296,7 @@ def save_artifacts(
     synthetic: bool = False,
     data_sha256: str | None = None,
 ) -> dict[str, Path]:
-    """Write the model, features, metrics, and split summary to disk.
+    """Write the model, features, metrics, tables, and figures to disk.
 
     Parameters
     ----------
@@ -325,6 +351,11 @@ def save_artifacts(
     if result.intervals is not None:
         paths["intervals"] = output_dir / "test_intervals.csv"
         result.intervals.to_csv(paths["intervals"], index_label="metric")
+    if result.figures:
+        paths["figures"] = output_dir / "figures"
+        paths["figures"].mkdir(exist_ok=True)
+        for name, fig in result.figures.items():
+            fig.savefig(paths["figures"] / f"{name}.png", dpi=150, bbox_inches="tight")
     artifact = ModelArtifact(
         model=result.model,
         schema=result.schema,

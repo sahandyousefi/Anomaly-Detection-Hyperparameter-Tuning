@@ -88,6 +88,8 @@ def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
     assert list(drift.index) == list(result.drift.index)
     intervals = pd.read_csv(paths["intervals"], index_col="metric")
     assert list(intervals.index) == list(result.intervals.index)
+    figures = sorted(f.name for f in paths["figures"].iterdir())
+    assert figures == ["precision_recall.png", "reliability.png"]
 
     with paths["model"].open("rb") as fh:
         model = pickle.load(fh)

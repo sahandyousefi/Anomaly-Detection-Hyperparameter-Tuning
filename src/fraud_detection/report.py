@@ -3,7 +3,8 @@
 Collects the files written by ``fraud-detection train`` into one document:
 provenance (data source and digest, package version, model, seed), fold
 sizes, validation and test metrics at the chosen threshold, block bootstrap
-intervals, test metrics by segment, and validation-to-test drift. Tables from
+intervals, test metrics by segment, validation-to-test drift, and links to the
+test-fold figures. Tables from
 ``fraud-detection backtest`` and ``fraud-detection label-delay`` are appended
 when their output directories are given.
 
@@ -22,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -48,6 +50,10 @@ HEADLINE_METRICS: tuple[str, ...] = (
     "calibration_ece",
 )
 DRIFT_ROWS = 10
+FIGURES: dict[str, str] = {
+    "precision_recall": "Precision-recall curve of the test fold",
+    "reliability": "Reliability diagram of the test fold",
+}
 
 SYNTHETIC_NOTICE = (
     "> These numbers come from the synthetic generator. They test the pipeline"
@@ -133,6 +139,29 @@ def drift_section(drift: pd.DataFrame, n_rows: int = DRIFT_ROWS) -> str:
     return summary + markdown_table(top[columns])
 
 
+def figures_section(figure_dir: Path, link_base: Path) -> str | None:
+    """Image links to the test-fold figures written by ``train``, if any.
+
+    Parameters
+    ----------
+    figure_dir
+        ``figures/`` directory of the training run.
+    link_base
+        Directory of the report file; links are relative to it.
+
+    Returns
+    -------
+    str or None
+        Markdown image links, or ``None`` when no known figure exists.
+    """
+    links = [
+        f"![{caption}]({Path(os.path.relpath(path, link_base)).as_posix()})\n"
+        for name, caption in FIGURES.items()
+        if (path := figure_dir / f"{name}.png").is_file()
+    ]
+    return "\n".join(links) if links else None
+
+
 def backtest_section(backtest_dir: Path) -> str | None:
     """Per-window table and spread of the rolling-origin backtest, if present."""
     windows = _read_csv(backtest_dir / "backtest.csv", index_col="window")
@@ -155,6 +184,7 @@ def build_report(
     run_dir: Path,
     backtest_dir: Path | None = None,
     label_delay_dir: Path | None = None,
+    link_base: Path | None = None,
 ) -> str:
     """Assemble the Markdown report of a training run.
 
@@ -166,6 +196,9 @@ def build_report(
     backtest_dir, label_delay_dir
         Output directories of the backtest and label-delay commands. Missing
         directories or files are skipped.
+    link_base
+        Directory the report will be written to, used to make figure links
+        relative. Defaults to ``run_dir``.
 
     Returns
     -------
@@ -207,6 +240,9 @@ def build_report(
     drift = _read_csv(run_dir / "validation_test_drift.csv", index_col="variable")
     if drift is not None:
         sections += ["## Validation-to-test drift\n", drift_section(drift)]
+    figures = figures_section(run_dir / "figures", link_base or run_dir)
+    if figures is not None:
+        sections += ["## Figures\n", figures]
 
     optional = (
         ("Rolling-origin backtest", backtest_dir, backtest_section),
@@ -253,8 +289,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run_from_args(args: argparse.Namespace) -> int:
     """Execute the ``report`` command from parsed arguments."""
-    report = build_report(args.run, args.backtest, args.label_delay)
     output = args.output or args.run / "report.md"
+    report = build_report(args.run, args.backtest, args.label_delay, output.parent)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(report)
     logger.info("Report written to %s", output)

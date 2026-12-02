@@ -48,6 +48,8 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 import pandas as pd
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 from numpy.typing import ArrayLike
 from sklearn.metrics import (
     average_precision_score,
@@ -211,6 +213,63 @@ def ranking_report(
         report[f"precision@r{level:g}"] = point["precision"]
         report[f"threshold@r{level:g}"] = point["threshold"]
     return report
+
+
+def plot_precision_recall(
+    y_true: ArrayLike,
+    y_score: ArrayLike,
+    operating_point: OperatingPoint | None = None,
+    label: str = "model",
+    ax: Axes | None = None,
+) -> Figure:
+    """Precision-recall curve with the prevalence baseline.
+
+    Parameters
+    ----------
+    y_true
+        Binary labels.
+    y_score
+        Scores, higher meaning more likely fraud.
+    operating_point
+        Decision point to mark on the curve, typically the precision and
+        recall of the fold at the threshold chosen on validation.
+    label
+        Legend label of the curve; the average precision is appended.
+    ax
+        Axes to draw on. A new figure is created when ``None``.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Figure holding the curve.
+    """
+    y, s = _validate(y_true, y_score)
+    if ax is None:
+        fig = Figure(figsize=(5.5, 5.0))
+        ax = fig.add_subplot()
+    else:
+        fig = ax.figure
+    precision, recall, _ = precision_recall_curve(y, s)
+    ax.step(recall, precision, where="post", label=f"{label} (AP {pr_auc(y, s):.3g})")
+    ax.axhline(
+        y.mean(), linestyle="--", color="grey", lw=1, label=f"Prevalence {y.mean():.2g}"
+    )
+    if operating_point is not None and np.isfinite(operating_point.precision):
+        ax.plot(
+            operating_point.recall,
+            operating_point.precision,
+            marker="o",
+            color="black",
+            linestyle="none",
+            label=f"Threshold {operating_point.threshold:.3g}",
+        )
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.0, 1.02)
+    ax.set_xlabel("Recall")
+    ax.set_ylabel("Precision")
+    ax.set_title("Precision-recall curve")
+    ax.legend(loc="upper right", fontsize="small")
+    return fig
 
 
 def _check_costs(cost_fp: float, cost_fn: float) -> None:
