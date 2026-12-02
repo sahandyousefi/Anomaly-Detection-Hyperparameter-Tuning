@@ -106,6 +106,18 @@ These issues drive Phase 1 and must be fixed before any new results are reported
 The test period of PaySim covers a few days and a limited number of frauds, so point estimates of test metrics are noisy, and the model card asks for segment-level and drift-aware analyses. This phase adds the inference and the experiments needed to interpret results from a full run.
 
 
+## Phase 10: Operational decisioning and feature extensions
+
+Phases 0 to 9 deliver a single scored threshold evaluated with uncertainty. A review team works under a fixed capacity, the label rate of a new period is unknown at scoring time, and the main PaySim fraud pattern (a transfer to an intermediate account followed by a cash-out) is visible only through the relations between accounts. This phase adds the decision policies, features, and comparisons that address these points.
+
+- [ ] Figures in the run report: precision-recall curve with the operating point and reliability diagram of the test fold, written by `train` and linked from `report.md`
+- [ ] Alert-capacity policy: flag the top $k$ scores per step under a review budget, choose $k$ on validation, and report recall and precision at the budget
+- [ ] Point-in-time network features: distinct senders to the destination, share of its inflows that are transfers, and whether it cashed out after an earlier transfer, from earlier rows only, with an ablation flag
+- [ ] Label-free estimate of the test-period fraud rate by the EM prior-shift adjustment of Saerens et al. (2002), compared with the observed rate
+- [ ] Example-dependent cost-sensitive training (sample weights from the amount), compared with cost handling at the threshold only (Elkan, 2001)
+- [ ] Champion-challenger comparison of two training runs on the same test fold: McNemar test on the alert decisions and paired block bootstrap of the PR-AUC difference
+- [ ] Property-based tests (Hypothesis) for point-in-time features: changing or reordering later rows never changes the features of earlier rows
+
 ## Requires the PaySim file
 
 These items need the real dataset, which is not available in CI. They are run locally and are not part of the ordered phases.
