@@ -2,9 +2,9 @@
 
 Collects the files written by ``fraud-detection train`` into one document:
 provenance (data source and digest, package version, model, seed), fold
-sizes, validation and test metrics at the chosen threshold, block bootstrap
-intervals, test metrics by segment, validation-to-test drift, and links to the
-test-fold figures. Tables from
+sizes, validation and test metrics at the chosen threshold, the alert-capacity
+policy when configured, block bootstrap intervals, test metrics by segment,
+validation-to-test drift, and links to the test-fold figures. Tables from
 ``fraud-detection backtest`` and ``fraud-detection label-delay`` are appended
 when their output directories are given.
 
@@ -48,6 +48,16 @@ HEADLINE_METRICS: tuple[str, ...] = (
     "decision_normalized_cost",
     "calibration_brier",
     "calibration_ece",
+)
+CAPACITY_METRICS: tuple[str, ...] = (
+    "alerts_per_step",
+    "capped_steps",
+    "tp",
+    "fp",
+    "fn",
+    "precision",
+    "recall",
+    "normalized_cost",
 )
 DRIFT_ROWS = 10
 FIGURES: dict[str, str] = {
@@ -105,6 +115,25 @@ def metrics_section(metrics: dict[str, Any]) -> str:
         index=pd.Index(HEADLINE_METRICS, name="metric"),
     ).astype(float)
     return markdown_table(table)
+
+
+def capacity_section(capacity: dict[str, Any]) -> str:
+    """Alerts per step chosen under the review budget and its fold metrics."""
+    table = pd.DataFrame(
+        {
+            fold: [capacity[fold].get(name) for name in CAPACITY_METRICS]
+            for fold in ("validation", "test")
+        },
+        index=pd.Index(CAPACITY_METRICS, name="metric"),
+    ).astype(float)
+    intro = (
+        f"Budget of {capacity['budget']} alerts per step; the validation fold "
+        f"selects k = {capacity['k']}. Within each step, the k highest scores at "
+        f"or above the threshold {_format_value(capacity.get('min_score'))} are "
+        "flagged. `capped_steps` is the share of steps in which the threshold "
+        "admits more than k rows.\n\n"
+    )
+    return intro + markdown_table(table)
 
 
 def drift_section(drift: pd.DataFrame, n_rows: int = DRIFT_ROWS) -> str:
@@ -228,6 +257,11 @@ def build_report(
         "## Metrics at the validation threshold\n",
         metrics_section(metrics),
     ]
+    if "capacity" in metrics:
+        sections += [
+            "## Alert-capacity policy\n",
+            capacity_section(metrics["capacity"]),
+        ]
     intervals = _read_csv(run_dir / "test_intervals.csv", index_col="metric")
     if intervals is not None:
         sections += [

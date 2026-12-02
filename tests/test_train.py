@@ -103,6 +103,23 @@ def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
     np.testing.assert_allclose(artifact.score(X), result.model.predict_scores(X))
 
 
+def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
+    raw = yaml.safe_load(config_path.read_text())
+    raw["evaluation"]["review_capacity"] = 3
+    path = tmp_path / "capacity.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    config = load_config(path)
+    df = generate_paysim_like(n_rows=4_000, fraud_rate=0.02, n_steps=100, seed=5)
+    result = run_training(df, config)
+    capacity = result.capacity
+    assert capacity["budget"] == 3
+    assert 0 <= capacity["k"] <= 3
+    assert capacity["test"]["alerts_per_step"] <= capacity["k"]
+    paths = save_artifacts(result, config, tmp_path / "out", synthetic=True)
+    metrics = json.loads(paths["metrics"].read_text())
+    assert metrics["capacity"]["k"] == capacity["k"]
+
+
 def test_missing_data_file_reports_instructions(config_path: Path) -> None:
     config = load_config(config_path)
     with pytest.raises(FileNotFoundError, match=r"data/README\.md"):

@@ -120,6 +120,19 @@ def test_figure_links_are_relative_to_the_report(outputs: Path) -> None:
     assert "(../model/figures/reliability.png)" in elsewhere
 
 
+def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) -> None:
+    metrics = json.loads((outputs / "model" / "metrics.json").read_text())
+    assert "capacity" not in metrics
+    assert "## Alert-capacity policy" not in build_report(outputs / "model")
+    fold = {"alerts_per_step": 1.5, "tp": 2.0, "fp": 1.0, "fn": 0.0}
+    metrics["capacity"] = {"budget": 4, "k": 2, "validation": fold, "test": fold}
+    (tmp_path / "metrics.json").write_text(json.dumps(metrics))
+    report = build_report(tmp_path)
+    assert "## Alert-capacity policy" in report
+    assert "Budget of 4 alerts per step; the validation fold selects k = 2." in report
+    assert "| alerts_per_step | 1.5 | 1.5 |" in report
+
+
 def test_missing_metrics_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="fraud-detection train"):
         build_report(tmp_path)

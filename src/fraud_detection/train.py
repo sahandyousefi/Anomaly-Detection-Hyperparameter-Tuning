@@ -18,7 +18,9 @@ resolved feature list, ``metrics.json`` with validation and test results,
 type, amount band, and account history, ``validation_test_drift.csv`` with the
 shift of every feature and of the score from validation to test,
 ``test_intervals.csv`` with block bootstrap intervals of the test metrics (when
-``evaluation.bootstrap_resamples`` is positive), ``figures/`` with the test
+``evaluation.bootstrap_resamples`` is positive), the top-k-per-step alert
+cap in ``metrics.json`` (when ``evaluation.review_capacity`` is set),
+``figures/`` with the test
 precision-recall curve at the chosen threshold and the test reliability
 diagram, and ``artifact/``, a
 self-contained scoring artifact with a versioned feature schema (see
@@ -53,14 +55,15 @@ from matplotlib.figure import Figure
 from fraud_detection import __version__
 from fraud_detection.config import Config, load_config, load_model_override
 from fraud_detection.data.load import load_transactions
-from fraud_detection.data.resample import prepare_modeling_folds
-from fraud_detection.data.split import split_summary, time_split
+from fraud_detection.data.resample import ModelingFolds, prepare_modeling_folds
+from fraud_detection.data.split import TimeSplit, split_summary, time_split
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.data.versioning import data_fingerprint
 from fraud_detection.evaluation.calibration import (
     calibration_report,
     plot_reliability,
 )
+from fraud_detection.evaluation.capacity import evaluate_capacity, select_capacity
 from fraud_detection.evaluation.metrics import (
     OperatingPoint,
     plot_precision_recall,
@@ -120,6 +123,11 @@ class TrainingResult:
     figures
         Test-fold diagnostics by file stem: ``precision_recall`` and
         ``reliability``.
+    capacity
+        The validation threshold capped at ``k`` alerts per step, with ``k``
+        chosen on validation under ``evaluation.review_capacity``, and the
+        validation and test metrics of that policy; ``None`` when no capacity
+        is configured.
     """
 
     model: FraudModel
@@ -133,6 +141,7 @@ class TrainingResult:
     drift: pd.DataFrame
     intervals: pd.DataFrame | None = None
     figures: dict[str, Figure] = field(default_factory=dict)
+    capacity: dict[str, Any] | None = None
 
 
 def load_dataset(config: Config, synthetic_rows: int | None = None) -> pd.DataFrame:
@@ -182,6 +191,48 @@ def _test_figures(
     return {
         "precision_recall": plot_precision_recall(y, scores, point, label="test"),
         "reliability": plot_reliability({"test": (y, scores)}),
+    }
+
+
+def _capacity_policy(
+    split: TimeSplit,
+    folds: ModelingFolds,
+    validation_scores: Any,
+    test_scores: Any,
+    threshold: float,
+    config: Config,
+) -> dict[str, Any]:
+    evaluation = config.evaluation
+    time_column = config.data.time_column
+    choice = select_capacity(
+        folds.y_validation,
+        validation_scores,
+        split.validation[time_column],
+        evaluation.review_capacity,
+        evaluation.cost_false_positive,
+        evaluation.cost_false_negative,
+        min_score=threshold,
+    )
+    return {
+        "budget": choice.budget,
+        "k": choice.k,
+        "min_score": threshold,
+        "validation": evaluate_capacity(
+            folds.y_validation,
+            validation_scores,
+            split.validation[time_column],
+            choice.k,
+            evaluation,
+            min_score=threshold,
+        ),
+        "test": evaluate_capacity(
+            folds.y_test,
+            test_scores,
+            split.test[time_column],
+            choice.k,
+            evaluation,
+            min_score=threshold,
+        ),
     }
 
 
@@ -253,6 +304,11 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
             confidence=evaluation.confidence_level,
             seed=config.seed,
         )
+    capacity = None
+    if evaluation.review_capacity is not None:
+        capacity = _capacity_policy(
+            split, folds, validation_scores, test_scores, choice.threshold, config
+        )
     drift = drift_report(
         folds.X_validation.assign(**{SCORE_COLUMN: validation_scores}),
         folds.X_test.assign(**{SCORE_COLUMN: test_scores}),
@@ -277,6 +333,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         drift=drift,
         intervals=intervals,
         figures=_test_figures(folds.y_test, test_scores, choice.threshold, test),
+        capacity=capacity,
     )
 
 
@@ -344,6 +401,8 @@ def save_artifacts(
         "validation": result.validation,
         "test": result.test,
     }
+    if result.capacity is not None:
+        metrics["capacity"] = result.capacity
     paths["metrics"].write_text(json.dumps(_json_safe(metrics), indent=2) + "\n")
     result.splits.to_csv(paths["splits"])
     result.segments.to_csv(paths["segments"], index=False)

@@ -54,6 +54,9 @@ evaluation:
   # Block bootstrap over steps for the test-period intervals of `evaluate`
   bootstrap_resamples: 1000
   confidence_level: 0.95
+  # Alerts the review team can work per hourly step; null disables the
+  # top-k-per-step policy. The figure is an assumption, not a PaySim quantity.
+  review_capacity: null
 
 # Optuna search for `fraud-detection tune`. Model params above are held fixed
 # unless the search space samples them; n_estimators is only an upper bound

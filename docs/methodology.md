@@ -159,6 +159,16 @@ normalised by $\min\big(\sum_{i : y_i = 1} a_i,\ c_R \, n\big)$. It is set by `e
 
 The test fold is then scored once at $t^\ast$. All strategies assume that the score distribution and prevalence of the test period resemble those of the validation period; drift moves the realised cost and recall away from their validation values.
 
+### Review capacity
+
+A global threshold fixes the alert rate only on average; in a busy step it can raise more alerts than the review team can work. With `evaluation.review_capacity` set to a budget of $B$ alerts per step, the training run also evaluates the threshold rule capped at $k$ alerts per step. Let $r_i$ be the zero-based rank of transaction $i$ by decreasing score within its step $\tau_i$, with ties broken by row order. The capped rule is
+
+$$
+\hat{y}_i = \mathbf{1}\{s_i \ge t^\ast\} \, \mathbf{1}\{r_i < k\},
+$$
+
+and $k$ is the smallest minimiser of $C_{val}(k)$ over $k \in \{0, \dots, B\}$, so the budget is left partly unused when an extra alert per step costs more than it recovers. The test fold is scored once at $(t^\ast, k)$. The run reports, per fold, the mean number of alerts per step, the share of steps in which the threshold admits more than $k$ transactions (the steps where capacity binds), recall, precision, and normalised cost. The policy assumes that alerts are worked within their step and that unused capacity does not carry over; a queue that carries alerts forward would need a different evaluation. The budget is an operating assumption, not a quantity of the data.
+
 ### Stability over time
 
 A single chronological split gives one test period. The rolling-origin backtest (`fraud-detection backtest`, Tashman, 2000) repeats the protocol at $K$ successive origins. The last $K h$ steps are cut into consecutive test windows of $h$ steps; for the window starting at step $o_k$, validation covers $[o_k - v, o_k - 1]$ and training every earlier step, so the training period expands with $k$. In each window the model is refitted, the threshold is chosen on validation, and the test window is scored once. The command reports PR-AUC, recall, precision, and normalised cost per window, and their mean, standard deviation, and range over windows. Successive windows share most of their training data, so the per-window values are not independent and their standard deviation is not a standard error. Windows whose training or validation period lacks fraud are reported as skipped. Because PaySim activity is concentrated in the first part of the month, late windows hold few transactions.
@@ -210,6 +220,7 @@ with missing values as their own bin (Siddiqi, 2006), and with the two-sample Ko
 - **Short horizon.** Thirty days of data leave a test period of a few days, so test metrics have wide sampling variation and the effect of seasonality cannot be studied.
 - **Label timing.** The main protocol assumes labels are known for the full training period. In practice fraud labels arrive with delay; the label-delay experiment measures the effect on the training side only, with validation labels still assumed known.
 - **Cost model.** The unit-cost objective ignores the amount. The amount-weighted objective assumes no recovery of missed funds and a constant review cost $c_R$ that is not estimated from data.
+- **Review capacity.** The capacity policy treats each hourly step as an independent review period with a fixed budget. Real review queues carry work over, and their capacity varies by shift.
 - **Account history in scoring.** Point-in-time features need the earlier transactions of each account. A scoring process without that history computes different features from those seen in training.
 - **Independence of folds.** The embargo between periods is optional and short-range dependence (the same mule account across the boundary) is not otherwise modelled.
 

@@ -83,6 +83,18 @@ def test_bootstrap_settings_validated(
         config_from_dict(raw)
 
 
+@pytest.mark.parametrize("value", [0, -3, 2.5, True])
+def test_review_capacity_validated(raw_config: dict, value: object) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"]["review_capacity"] = value
+    with pytest.raises(ConfigError, match="review_capacity"):
+        config_from_dict(raw)
+
+
+def test_review_capacity_defaults_to_none(raw_config: dict) -> None:
+    assert config_from_dict(raw_config).evaluation.review_capacity is None
+
+
 def test_missing_section_reported(raw_config: dict) -> None:
     raw = deepcopy(raw_config)
     del raw["split"]

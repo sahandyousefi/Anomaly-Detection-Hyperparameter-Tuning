@@ -121,6 +121,9 @@ class EvaluationConfig:
     missed fraud amount plus ``review_cost`` per alert. ``bootstrap_resamples``
     block bootstrap replicates (resampling whole steps) give intervals at
     ``confidence_level`` in the model comparison; zero disables them.
+    ``review_capacity``, when set, is the number of alerts that can be reviewed
+    per step; training then also evaluates the top-k-per-step policy of
+    :mod:`fraud_detection.evaluation.capacity` under that budget.
     """
 
     threshold_strategy: ThresholdStrategy = "cost"
@@ -130,6 +133,7 @@ class EvaluationConfig:
     review_cost: float = 1.0
     bootstrap_resamples: int = 0
     confidence_level: float = 0.95
+    review_capacity: int | None = None
 
     def __post_init__(self) -> None:
         if self.threshold_strategy not in get_args(ThresholdStrategy):
@@ -146,6 +150,12 @@ class EvaluationConfig:
             raise ConfigError("bootstrap_resamples must be non-negative.")
         if not 0 < self.confidence_level < 1:
             raise ConfigError("confidence_level must be in (0, 1).")
+        if self.review_capacity is not None and (
+            isinstance(self.review_capacity, bool)
+            or not isinstance(self.review_capacity, int)
+            or self.review_capacity < 1
+        ):
+            raise ConfigError("review_capacity must be a positive integer or null.")
 
 
 @dataclass(frozen=True)
