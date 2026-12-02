@@ -93,7 +93,7 @@ def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
 
     with paths["model"].open("rb") as fh:
         model = pickle.load(fh)
-    X = build_features(df.head(200))[result.features]
+    X = build_features(df.head(200), config.features)[result.features]
     np.testing.assert_allclose(model.predict_scores(X), result.model.predict_scores(X))
 
     artifact = load_artifact(paths["artifact"])

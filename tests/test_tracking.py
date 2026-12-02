@@ -114,7 +114,7 @@ def test_logged_run_round_trip(
 
     mlflow.set_tracking_uri(config.tracking.tracking_uri)
     model = mlflow.pyfunc.load_model(f"runs:/{run_id}/scoring_model")
-    X = build_features(synthetic_log.head(300))
+    X = build_features(synthetic_log.head(300), config.features)
     scored = model.predict(X)
     expected = result.model.predict_scores(X[result.features])
     np.testing.assert_allclose(scored["score"].to_numpy(), expected)
@@ -135,7 +135,9 @@ def test_scoring_model_rejects_missing_features(
 
     mlflow.set_tracking_uri(config.tracking.tracking_uri)
     model = mlflow.pyfunc.load_model(f"runs:/{run_id}/scoring_model")
-    X = build_features(synthetic_log.head(50)).drop(columns=result.features[0])
+    X = build_features(synthetic_log.head(50), config.features).drop(
+        columns=result.features[0]
+    )
     with pytest.raises(Exception, match="missing feature columns"):
         model.predict(X)
 

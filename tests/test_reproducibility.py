@@ -78,7 +78,7 @@ def test_environment_info_lists_installed_packages() -> None:
 def test_training_is_repeatable(config_path: Path) -> None:
     config = load_config(config_path)
     df = generate_paysim_like(n_rows=5_000, fraud_rate=0.02, n_steps=120, seed=21)
-    X = build_features(df.head(500))
+    X = build_features(df.head(500), config.features)
     runs = [run_training(df, config) for _ in range(2)]
     first, second = (r.model.predict_scores(X[r.features]) for r in runs)
     np.testing.assert_array_equal(first, second)

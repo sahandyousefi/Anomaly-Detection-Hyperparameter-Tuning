@@ -48,11 +48,15 @@ class FeaturesConfig:
 
     ``history_length`` is the number of earlier transactions of each account
     in ``history_roles`` that are appended as lag columns; zero disables them.
+    ``network_features`` adds the point-in-time features of
+    :mod:`fraud_detection.features.network`. It defaults to off so that feature
+    schemas saved before the group existed keep their meaning.
     """
 
     balance_features: bool = True
     history_length: int = 0
     history_roles: tuple[str, ...] = ("orig", "dest")
+    network_features: bool = False
 
     def __post_init__(self) -> None:
         if self.history_length < 0:

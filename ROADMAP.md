@@ -35,7 +35,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |-- report.py                  # Markdown report of a training run
 |   |-- data/                      # load.py, split.py, resample.py, synthetic.py,
 |   |                              # versioning.py
-|   |-- features/                  # build.py, sequence.py
+|   |-- features/                  # build.py, network.py, sequence.py
 |   |-- models/                    # base.py, baselines.py, gbm.py, unsupervised.py,
 |   |                              # autoencoder.py, neural.py, feedforward.py,
 |   |                              # sequence.py, hybrid.py
@@ -110,7 +110,6 @@ The test period of PaySim covers a few days and a limited number of frauds, so p
 
 Phases 0 to 9 deliver a single scored threshold evaluated with uncertainty. A review team works under a fixed capacity, the label rate of a new period is unknown at scoring time, and the main PaySim fraud pattern (a transfer to an intermediate account followed by a cash-out) is visible only through the relations between accounts. This phase adds the decision policies, features, and comparisons that address these points.
 
-- [ ] Point-in-time network features: distinct senders to the destination, share of its inflows that are transfers, and whether it cashed out after an earlier transfer, from earlier rows only, with an ablation flag
 - [ ] Label-free estimate of the test-period fraud rate by the EM prior-shift adjustment of Saerens et al. (2002), compared with the observed rate
 - [ ] Example-dependent cost-sensitive training (sample weights from the amount), compared with cost handling at the threshold only (Elkan, 2001)
 - [ ] Champion-challenger comparison of two training runs on the same test fold: McNemar test on the alert decisions and paired block bootstrap of the PR-AUC difference
@@ -200,3 +199,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-02: `fraud-detection report`: assemble the metrics, intervals, segment tables, and drift of a training run, plus backtest and label-delay tables when present, into one Markdown file
 - [x] 2026-12-02: Figures in the run report: precision-recall curve with the operating point and reliability diagram of the test fold, written by `train` and linked from `report.md`
 - [x] 2026-12-02: Alert-capacity policy: flag the top $k$ scores per step under a review budget, choose $k$ on validation, and report recall and precision at the budget
+- [x] 2026-12-02: Point-in-time network features: distinct senders to the destination, share of its inflows that are transfers, and earlier inflows (all and transfers) to the originator, which mark accounts that pay out money they received, from earlier rows only, with an ablation flag

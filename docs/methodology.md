@@ -64,6 +64,17 @@ $$
 
 be the earlier transactions of the same account. The features are $|P(i)|$, the mean and population standard deviation of $\{a_j\}_{j \in P(i)}$, and $\tau_i - \max_{j \in P(i)} \tau_j$, each missing when $P(i)$ is empty, plus the ratio of $a_i$ to the originator's prior mean. The inequality is strict: transactions in the same step are excluded because PaySim records no order within an hour, and the transfer and cash-out of one fraud event share a step.
 
+**Point-in-time network features.** The fraud pattern of PaySim moves money in two hops, a transfer from the victim to an intermediate account and a cash-out from that account, and single-account aggregates see each hop separately. With `features.network_features` enabled, four label-free features describe relations between accounts. Writing $o(j)$ and $d(j)$ for the originator and destination of transaction $j$, and $I(u, \tau) = \{ j : d(j) = u,\ \tau_j < \tau \}$ for the earlier inflows of account $u$, they are
+
+$$
+\big|\{ o(j) : j \in I(d(i), \tau_i) \}\big|, \qquad
+\frac{\sum_{j \in I(d(i), \tau_i)} \mathbf{1}\{\text{type}_j = \texttt{TRANSFER}\}}{|I(d(i), \tau_i)|}, \qquad
+|I(o(i), \tau_i)|, \qquad
+\sum_{j \in I(o(i), \tau_i)} \mathbf{1}\{\text{type}_j = \texttt{TRANSFER}\},
+$$
+
+that is, the number of distinct earlier senders to the destination, the share of the destination's earlier inflows that were transfers (missing when there are none), and the number of earlier inflows, all and transfers only, to the account that is now paying out. The last two are non-zero for an account that received money and later sends it on. The same strict inequality on $\tau$ applies, so a transfer and a cash-out in the same step do not see each other. Originator identifiers rarely recur in the public PaySim release, so the originator-side counts are expected to be sparse there; their contribution is measured by ablation rather than assumed.
+
 **Balance reconciliation residuals.** With $s_i = -1$ for `CASH_IN` and $s_i = 1$ otherwise,
 
 $$

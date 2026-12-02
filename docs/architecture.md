@@ -10,7 +10,7 @@ flowchart TD
     synth["Synthetic generator<br/>data/synthetic.py"]
     pin["Content hash pin<br/>data/versioning.py"]
     load["Schema-validated load<br/>data/load.py"]
-    feats["Point-in-time features<br/>features/build.py, features/sequence.py"]
+    feats["Point-in-time features<br/>features/build.py, features/network.py,<br/>features/sequence.py"]
     split["Chronological split on step<br/>data/split.py"]
     resample["Rebalance training fold only<br/>data/resample.py"]
     tune["Optuna search, time-series folds<br/>tuning/, tune.py"]
