@@ -8,12 +8,13 @@ PR-AUC, and cost estimates refer to the prevalence the model will face.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
 from imblearn.over_sampling import SMOTE
 from imblearn.under_sampling import RandomUnderSampler
+from numpy.typing import ArrayLike
 
 from fraud_detection.config import ResamplingConfig
 from fraud_detection.data.split import TimeSplit
@@ -32,16 +33,47 @@ class ResampledFold:
     scale_pos_weight
         Weight of a positive relative to a negative example. It differs from 1
         only for the ``class_weight`` method, where the rows are unchanged.
+    row_weight
+        Optional per-row weights on top of the class weight, such as the
+        example-dependent costs of :mod:`fraud_detection.data.cost_weights`.
+        Attach them with :func:`with_row_weights`.
     """
 
     X: pd.DataFrame
     y: pd.Series
     scale_pos_weight: float = 1.0
+    row_weight: np.ndarray | None = None
 
     @property
     def sample_weight(self) -> np.ndarray:
-        """Per-row weights implied by :attr:`scale_pos_weight`."""
-        return np.where(self.y.to_numpy() == 1, self.scale_pos_weight, 1.0)
+        """Per-row weights: :attr:`scale_pos_weight` times :attr:`row_weight`."""
+        weights = np.where(self.y.to_numpy() == 1, self.scale_pos_weight, 1.0)
+        if self.row_weight is not None:
+            weights = weights * self.row_weight
+        return weights
+
+
+def with_row_weights(fold: ResampledFold, weights: ArrayLike) -> ResampledFold:
+    """Return ``fold`` with per-row training weights attached.
+
+    Parameters
+    ----------
+    fold
+        Training rows after rebalancing.
+    weights
+        One non-negative, finite weight per row of ``fold``, in row order.
+
+    Returns
+    -------
+    ResampledFold
+        The same rows with :attr:`ResampledFold.row_weight` set.
+    """
+    w = np.asarray(weights, dtype="float64")
+    if w.shape != (len(fold.y),):
+        raise ValueError("Provide one weight per training row.")
+    if not np.isfinite(w).all() or (w < 0).any() or not w.sum() > 0:
+        raise ValueError("Weights must be finite, non-negative, and not all zero.")
+    return replace(fold, row_weight=w)
 
 
 @dataclass(frozen=True)

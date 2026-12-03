@@ -188,7 +188,8 @@ def fit_xgboost(
     ----------
     train
         Training rows after rebalancing; its ``scale_pos_weight`` is used unless
-        ``params`` overrides it.
+        ``params`` overrides it, and its ``row_weight``, if set, is passed as
+        ``sample_weight``.
     X_validation, y_validation
         Validation fold at the observed class ratio.
     params
@@ -210,6 +211,7 @@ def fit_xgboost(
     model.fit(
         train.X,
         train.y,
+        sample_weight=train.row_weight,
         eval_set=[(X_validation, y_validation)],
         verbose=False,
     )
@@ -249,7 +251,8 @@ def fit_lightgbm(
     ----------
     train
         Training rows after rebalancing; its ``scale_pos_weight`` is used unless
-        ``params`` overrides it.
+        ``params`` overrides it, and its ``row_weight``, if set, is passed as
+        ``sample_weight``.
     X_validation, y_validation
         Validation fold at the observed class ratio.
     params
@@ -277,6 +280,7 @@ def fit_lightgbm(
     model.fit(
         train.X,
         train.y,
+        sample_weight=train.row_weight,
         **_lightgbm_eval_kwargs(model, X_validation, y_validation),
         callbacks=[
             lgb.early_stopping(early_stopping_rounds, verbose=False),
@@ -337,7 +341,8 @@ def fit_catboost(
     ----------
     train
         Training rows after rebalancing; its ``scale_pos_weight`` is used unless
-        ``params`` overrides it.
+        ``params`` overrides it, and its ``row_weight``, if set, is passed as
+        ``sample_weight``.
     X_validation, y_validation
         Validation fold at the observed class ratio.
     params
@@ -361,6 +366,7 @@ def fit_catboost(
     model.fit(
         train.X,
         train.y,
+        sample_weight=train.row_weight,
         eval_set=(X_validation, y_validation),
         early_stopping_rounds=early_stopping_rounds,
     )

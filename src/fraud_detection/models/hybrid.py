@@ -176,6 +176,7 @@ def fit_hybrid(
         X=augment(train.X, train_errors),
         y=train.y,
         scale_pos_weight=train.scale_pos_weight,
+        row_weight=train.row_weight,
     )
     booster = fit_model(
         settings.booster,
