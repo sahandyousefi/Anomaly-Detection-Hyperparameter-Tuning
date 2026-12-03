@@ -39,3 +39,7 @@ mlruns/
 .vscode/
 .idea/
 .DS_Store
+
+# Build and download artefacts
+*.whl
+*.tar.gz
