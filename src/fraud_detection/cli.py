@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from fraud_detection import (
     __version__,
     backtest,
+    cost_weighting,
     evaluate,
     label_delay,
     report,
@@ -67,6 +68,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     label_delay.add_arguments(delay_parser)
     delay_parser.set_defaults(handler=label_delay.run_from_args)
+
+    cost_parser = commands.add_parser(
+        "cost-weighting",
+        help="Compare amount-weighted training with cost handling at the threshold.",
+    )
+    cost_weighting.add_arguments(cost_parser)
+    cost_parser.set_defaults(handler=cost_weighting.run_from_args)
 
     report_parser = commands.add_parser(
         "report", help="Assemble the outputs of a training run into Markdown."

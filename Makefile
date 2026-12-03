@@ -42,7 +42,7 @@ endif
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-all data data-verify train train-tuned tune evaluate backtest \
-	label-delay report score test \
+	label-delay cost-weighting report score test \
 	lint format check smoke serve docker-build docker-up clean
 
 help:  ## List the available targets
@@ -86,6 +86,9 @@ backtest: $(DATA_DEP)  ## Refit and evaluate at successive rolling origins
 
 label-delay: $(DATA_DEP)  ## Test PR-AUC when recent training labels are withheld
 	$(CLI) label-delay --config $(CONFIG) --output $(ARTIFACTS)/label_delay $(DATA_ARGS)
+
+cost-weighting: $(DATA_DEP)  ## Amount-weighted training against threshold-only cost handling
+	$(CLI) cost-weighting --config $(CONFIG) --output $(ARTIFACTS)/cost_weighting $(DATA_ARGS)
 
 # Backtest and label-delay tables are included when their directories exist
 report:  ## Markdown report of the training run in ARTIFACTS/model

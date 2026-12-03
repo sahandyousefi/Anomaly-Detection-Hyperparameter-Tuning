@@ -168,6 +168,8 @@ $$
 
 normalised by $\min\big(\sum_{i : y_i = 1} a_i,\ c_R \, n\big)$. It is set by `evaluation.review_cost`; the default of 100 currency units is an assumption, not an estimate. Under this objective a threshold that catches the few large transfers can be preferred to one with higher recall on small frauds. The amount is used as the loss on the assumption that missed funds are not recovered. When transaction amounts are available, the training run reports the missed amount, the review spend, and $C_a$ at the chosen threshold for every strategy.
 
+**Cost in training.** The rules above apply costs after training. Elkan (2001) shows that this suffices when costs depend only on the class, since the optimal decision then depends on the posterior alone. With amount-dependent costs the learner itself can be made cost-sensitive by cost-proportionate example weighting (Zadrozny et al., 2003): a fraud of amount $a_i$ receives weight proportional to $\min(a_i, a_{(q)})$, where $a_{(q)}$ is the $q$-quantile of the training fraud amounts (0.99 by default), and a legitimate transaction weight proportional to $c_R$. Weights are scaled to mean one and replace class rebalancing, which they already encode. The cap limits the influence of a few very large transfers. `fraud-detection cost-weighting` fits the configured model in both ways on the same folds: `threshold_only` (configured rebalancing, no weights) and `amount_weighted` (no rebalancing, cost weights). Both use the `amount_cost` threshold rule on validation and are scored once on test. The per-row test cost is $\ell_i = a_i \, y_i (1 - \hat{y}_i) + c_R \, \hat{y}_i$, so the difference in total cost between the arms is a sum of per-step differences, and its paired block bootstrap interval resamples those step sums. The share of replicates in which weighted training is not cheaper is reported alongside, because the cost difference is dominated by a few large frauds and its bootstrap distribution is skewed.
+
 The test fold is then scored once at $t^\ast$. All strategies assume that the score distribution and prevalence of the test period resemble those of the validation period; drift moves the realised cost and recall away from their validation values.
 
 ### Review capacity
@@ -314,3 +316,5 @@ Tashman, L. J. (2000). Out-of-sample tests of forecasting accuracy: An analysis 
 Varma, S., and Simon, R. (2006). Bias in error estimation when using cross-validation for model selection. *BMC Bioinformatics*, 7, 91.
 
 Zadrozny, B., and Elkan, C. (2002). Transforming classifier scores into accurate multiclass probability estimates. *Proceedings of the 8th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 694-699.
+
+Zadrozny, B., Langford, J., and Abe, N. (2003). Cost-sensitive learning by cost-proportionate example weighting. *Proceedings of the 3rd IEEE International Conference on Data Mining*, 435-442.

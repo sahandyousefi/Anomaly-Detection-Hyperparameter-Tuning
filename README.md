@@ -99,7 +99,7 @@ Optuna (Akiba et al., 2019) with the TPE sampler searches each booster's space o
 
 ### Thresholds and evaluation
 
-PR-AUC (average precision) is the primary metric, with the prevalence $\pi$ reported as the value of a random scorer; ROC-AUC is reported but is uninformative at this prevalence (Saito and Rehmsmeier, 2015). The threshold is the minimiser of $C(t)$ on validation, the highest threshold meeting a target recall, or the minimiser of an amount-weighted cost in which a missed fraud costs its amount and each alert a fixed review cost. The test fold is then evaluated once at that threshold, reporting the cost normalised by the cheaper trivial policy, recall at fixed precision, precision at fixed recall, and the same decision metrics per transaction type, amount band, and account-history segment. When a review budget of $B$ alerts per hourly step is configured, the threshold rule is also evaluated with at most $k \le B$ alerts per step, $k$ chosen on validation. Platt and isotonic calibration are assessed with the Brier score and reliability curves. The fraud rate of the test period is also estimated without its labels, by the EM prior-shift procedure of Saerens et al. (2002) on scores calibrated on validation, and compared with the observed rate. A rolling-origin backtest refits the model at successive cutoffs and reports the test metrics of each window. A label-delay experiment withholds the labels of the most recent training steps and measures the resulting change in test PR-AUC. Test metrics come with block bootstrap intervals that resample whole steps, and the model comparison reports a paired bootstrap interval for the test PR-AUC difference between each candidate and the selected model.
+PR-AUC (average precision) is the primary metric, with the prevalence $\pi$ reported as the value of a random scorer; ROC-AUC is reported but is uninformative at this prevalence (Saito and Rehmsmeier, 2015). The threshold is the minimiser of $C(t)$ on validation, the highest threshold meeting a target recall, or the minimiser of an amount-weighted cost in which a missed fraud costs its amount and each alert a fixed review cost. The test fold is then evaluated once at that threshold, reporting the cost normalised by the cheaper trivial policy, recall at fixed precision, precision at fixed recall, and the same decision metrics per transaction type, amount band, and account-history segment. When a review budget of $B$ alerts per hourly step is configured, the threshold rule is also evaluated with at most $k \le B$ alerts per step, $k$ chosen on validation. Platt and isotonic calibration are assessed with the Brier score and reliability curves. The fraud rate of the test period is also estimated without its labels, by the EM prior-shift procedure of Saerens et al. (2002) on scores calibrated on validation, and compared with the observed rate. A rolling-origin backtest refits the model at successive cutoffs and reports the test metrics of each window. A label-delay experiment withholds the labels of the most recent training steps and measures the resulting change in test PR-AUC. A cost-weighting experiment compares training with amount-proportional example weights (Zadrozny et al., 2003) against applying costs only at the threshold (Elkan, 2001), with a paired block bootstrap interval of the test cost difference. Test metrics come with block bootstrap intervals that resample whole steps, and the model comparison reports a paired bootstrap interval for the test PR-AUC difference between each candidate and the selected model.
 
 ### Explanations
 
@@ -169,6 +169,7 @@ fraud-detection train --params artifacts/tuning/best_params.yaml --output artifa
 fraud-detection evaluate --output artifacts/evaluation
 fraud-detection backtest --windows 4 --test-steps 48 --output artifacts/backtest
 fraud-detection label-delay --delays 0 24 48 96 --treatment drop --output artifacts/label_delay
+fraud-detection cost-weighting --clip-quantile 0.99 --output artifacts/cost_weighting
 fraud-detection report --run artifacts/model --backtest artifacts/backtest \
     --label-delay artifacts/label_delay      # writes artifacts/model/report.md
 fraud-detection score --artifact artifacts/model/artifact \
@@ -228,8 +229,10 @@ Notebooks 01 and 02 run on the PaySim file when it is present and on synthetic d
 |-- notebooks/                  exploratory and walkthrough notebooks
 |-- src/fraud_detection/
 |   |-- cli.py                  fraud-detection console script
-|   |-- train.py, tune.py, evaluate.py
-|   |-- data/                   loading, split, resampling, synthetic data, pinning
+|   |-- train.py, tune.py, evaluate.py, report.py
+|   |-- backtest.py, label_delay.py, cost_weighting.py   experiment commands
+|   |-- data/                   loading, split, resampling, cost weights, synthetic data,
+|   |                           pinning
 |   |-- features/               row-level, point-in-time, network, and history features
 |   |-- models/                 common interface and model families
 |   |-- tuning/                 Optuna search, nested evaluation, study plots
@@ -280,6 +283,8 @@ Chen, T., and Guestrin, C. (2016). XGBoost: A scalable tree boosting system. *Pr
 
 Cho, K., van Merrienboer, B., Gulcehre, C., Bahdanau, D., Bougares, F., Schwenk, H., and Bengio, Y. (2014). Learning phrase representations using RNN encoder-decoder for statistical machine translation. *Proceedings of EMNLP 2014*, 1724-1734.
 
+Elkan, C. (2001). The foundations of cost-sensitive learning. *Proceedings of the 17th International Joint Conference on Artificial Intelligence*, 973-978.
+
 Ke, G., Meng, Q., Finley, T., Wang, T., Chen, W., Ma, W., Ye, Q., and Liu, T.-Y. (2017). LightGBM: A highly efficient gradient boosting decision tree. *Advances in Neural Information Processing Systems 30*.
 
 Kingma, D. P., and Welling, M. (2014). Auto-encoding variational Bayes. *International Conference on Learning Representations*.
@@ -299,6 +304,8 @@ Prokhorenkova, L., Gusev, G., Vorobev, A., Dorogush, A. V., and Gulin, A. (2018)
 Saerens, M., Latinne, P., and Decaestecker, C. (2002). Adjusting the outputs of a classifier to new a priori probabilities: A simple procedure. *Neural Computation*, 14(1), 21-41.
 
 Saito, T., and Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLoS ONE*, 10(3), e0118432.
+
+Zadrozny, B., Langford, J., and Abe, N. (2003). Cost-sensitive learning by cost-proportionate example weighting. *Proceedings of the 3rd IEEE International Conference on Data Mining*, 435-442.
 
 ## License
 
