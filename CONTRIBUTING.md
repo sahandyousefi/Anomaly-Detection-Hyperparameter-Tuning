@@ -50,7 +50,7 @@ These rules protect the validity of reported results. A change that breaks one o
 ## Tests
 
 - Place tests in `tests/test_<module>.py`. Keep them fast: use a few thousand synthetic rows and small model settings.
-- For a new feature, add a fixture-based test with a hand-computed expected value, and extend the leakage tests in `tests/test_leakage.py` if the feature uses account history.
+- For a new feature, add a fixture-based test with a hand-computed expected value, and extend the leakage tests in `tests/test_leakage.py` if the feature uses account history. Point-in-time features are also covered by the Hypothesis properties in `tests/test_point_in_time_properties.py`, which run with every enabled feature group.
 - For a new model family, add a test that fits it on synthetic data, checks the shape and range of `predict_scores`, and checks that a fixed seed reproduces the scores.
 - Guard tests that need an optional dependency with `pytest.importorskip`.
 

@@ -252,7 +252,7 @@ Notebooks 01 and 02 run on the PaySim file when it is present and on synthetic d
 make check      # ruff lint, format check, and pytest
 ```
 
-The tests use the synthetic generator and hand-built fixtures, never the real file. They include leakage tests (aggregates must not depend on later rows; test rows must never enter training), feature correctness on fixtures with known answers, threshold and cost arithmetic, artifact round trips, API contract tests, and execution of the notebooks. Tests that need an optional dependency are skipped when it is not installed. GitHub Actions runs lint on Python 3.12, and the tests and `make smoke` on Python 3.10 and 3.12.
+The tests use the synthetic generator and hand-built fixtures, never the real file. They include leakage tests (aggregates must not depend on later rows; test rows must never enter training), property-based tests with Hypothesis that change, drop, or reorder the rows after a cutoff step and require the features of earlier rows to stay identical, feature correctness on fixtures with known answers, threshold and cost arithmetic, artifact round trips, API contract tests, and execution of the notebooks. Tests that need an optional dependency are skipped when it is not installed. GitHub Actions runs lint on Python 3.12, and the tests and `make smoke` on Python 3.10 and 3.12.
 
 ## 10. Limitations
 
