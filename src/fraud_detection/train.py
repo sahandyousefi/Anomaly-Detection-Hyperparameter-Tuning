@@ -14,7 +14,9 @@ Global random generators are seeded with ``config.seed`` before step 1.
 
 Artifacts written to the output directory are the pickled model, the
 resolved feature list, ``metrics.json`` with validation and test results,
-``split_summary.csv``, ``test_segments.csv`` with test metrics by transaction
+``split_summary.csv``, ``test_scores.csv`` with the step, label, score, and
+alert decision of every test row (the input of ``fraud-detection
+compare-runs``), ``test_segments.csv`` with test metrics by transaction
 type, amount band, and account history, ``validation_test_drift.csv`` with the
 shift of every feature and of the score from validation to test,
 ``test_intervals.csv`` with block bootstrap intervals of the test metrics (when
@@ -75,6 +77,7 @@ from fraud_detection.evaluation.prior_shift import calibrated_prior_shift
 from fraud_detection.evaluation.segments import segment_frame, segment_metrics
 from fraud_detection.evaluation.thresholds import (
     ThresholdChoice,
+    apply_threshold,
     evaluate_threshold,
     select_threshold,
 )
@@ -131,6 +134,9 @@ class TrainingResult:
         chosen on validation under ``evaluation.review_capacity``, and the
         validation and test metrics of that policy; ``None`` when no capacity
         is configured.
+    test_scores
+        Step, label, score, and alert decision of every test row, indexed by
+        the row index of the transaction log.
     prior_shift
         Fraud rate of the test fold estimated without its labels (EM after
         Platt calibration on validation), with the observed rate; ``None``
@@ -149,6 +155,7 @@ class TrainingResult:
     intervals: pd.DataFrame | None = None
     figures: dict[str, Figure] = field(default_factory=dict)
     capacity: dict[str, Any] | None = None
+    test_scores: pd.DataFrame | None = None
     prior_shift: dict[str, Any] | None = None
 
 
@@ -200,6 +207,22 @@ def _test_figures(
         "precision_recall": plot_precision_recall(y, scores, point, label="test"),
         "reliability": plot_reliability({"test": (y, scores)}),
     }
+
+
+def _score_table(
+    split: TimeSplit, y: pd.Series, scores: Any, threshold: float, config: Config
+) -> pd.DataFrame:
+    table = pd.DataFrame(
+        {
+            config.data.time_column: split.test[config.data.time_column],
+            config.data.target: y,
+            "score": scores,
+            "alert": apply_threshold(scores, threshold).astype("int8"),
+        },
+        index=y.index,
+    )
+    table.index.name = "row"
+    return table
 
 
 def _capacity_policy(
@@ -347,6 +370,9 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         intervals=intervals,
         figures=_test_figures(folds.y_test, test_scores, choice.threshold, test),
         capacity=capacity,
+        test_scores=_score_table(
+            split, folds.y_test, test_scores, choice.threshold, config
+        ),
         prior_shift=prior_shift,
     )
 
@@ -421,6 +447,9 @@ def save_artifacts(
         metrics["prior_shift"] = result.prior_shift
     paths["metrics"].write_text(json.dumps(_json_safe(metrics), indent=2) + "\n")
     result.splits.to_csv(paths["splits"])
+    if result.test_scores is not None:
+        paths["test_scores"] = output_dir / "test_scores.csv"
+        result.test_scores.to_csv(paths["test_scores"])
     result.segments.to_csv(paths["segments"], index=False)
     result.drift.to_csv(paths["drift"])
     if result.intervals is not None:

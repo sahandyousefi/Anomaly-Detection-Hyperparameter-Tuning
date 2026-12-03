@@ -33,6 +33,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |-- backtest.py                # config-driven rolling-origin backtest
 |   |-- label_delay.py             # config-driven label-delay experiment
 |   |-- cost_weighting.py          # config-driven cost-weighted training experiment
+|   |-- compare_runs.py            # champion-challenger comparison of two runs
 |   |-- report.py                  # Markdown report of a training run
 |   |-- data/                      # load.py, split.py, resample.py, synthetic.py,
 |   |                              # versioning.py, cost_weights.py
@@ -45,7 +46,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |                              # resampling_comparison.py, model_comparison.py,
 |   |                              # uncertainty.py, segments.py, backtest.py,
 |   |                              # label_delay.py, capacity.py, prior_shift.py,
-|   |                              # cost_sensitive.py
+|   |                              # cost_sensitive.py, champion_challenger.py
 |   |-- explain/                   # shap_analysis.py, local_explanations.py,
 |   |                              # reason_codes.py, importance_comparison.py,
 |   |                              # stability.py
@@ -112,7 +113,6 @@ The test period of PaySim covers a few days and a limited number of frauds, so p
 
 Phases 0 to 9 deliver a single scored threshold evaluated with uncertainty. A review team works under a fixed capacity, the label rate of a new period is unknown at scoring time, and the main PaySim fraud pattern (a transfer to an intermediate account followed by a cash-out) is visible only through the relations between accounts. This phase adds the decision policies, features, and comparisons that address these points.
 
-- [ ] Champion-challenger comparison of two training runs on the same test fold: McNemar test on the alert decisions and paired block bootstrap of the PR-AUC difference
 - [ ] Property-based tests (Hypothesis) for point-in-time features: changing or reordering later rows never changes the features of earlier rows
 
 ## Requires the PaySim file
@@ -203,3 +203,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-03: Label-free estimate of the test-period fraud rate by the EM prior-shift adjustment of Saerens et al. (2002), compared with the observed rate
 - [x] 2026-12-03: Example-dependent cost-sensitive training, part 1: cost-proportionate training weights from the amount (Zadrozny et al., 2003), capped at a quantile of the fraud amounts and passed to every supervised model through the training fold
 - [x] 2026-12-03: Example-dependent cost-sensitive training, part 2: `cost-weighting` command comparing amount-weighted training with cost handling at the threshold only (Elkan, 2001) on the same folds, with test cost and a paired bootstrap interval of the difference
+- [x] 2026-12-03: Champion-challenger comparison of two training runs on the same test fold: McNemar test on the alert decisions and paired block bootstrap of the PR-AUC difference

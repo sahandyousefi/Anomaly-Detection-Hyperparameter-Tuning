@@ -42,7 +42,7 @@ endif
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-all data data-verify train train-tuned tune evaluate backtest \
-	label-delay cost-weighting report score test \
+	label-delay cost-weighting compare-runs report score test \
 	lint format check smoke serve docker-build docker-up clean
 
 help:  ## List the available targets
@@ -89,6 +89,11 @@ label-delay: $(DATA_DEP)  ## Test PR-AUC when recent training labels are withhel
 
 cost-weighting: $(DATA_DEP)  ## Amount-weighted training against threshold-only cost handling
 	$(CLI) cost-weighting --config $(CONFIG) --output $(ARTIFACTS)/cost_weighting $(DATA_ARGS)
+
+compare-runs:  ## Champion-challenger test of ARTIFACTS/model against model_tuned
+	@test -f $(ARTIFACTS)/model_tuned/test_scores.csv || { echo "Run make train-tuned first"; exit 1; }
+	$(CLI) compare-runs --champion $(ARTIFACTS)/model --challenger $(ARTIFACTS)/model_tuned \
+		--output $(ARTIFACTS)/champion_challenger
 
 # Backtest and label-delay tables are included when their directories exist
 report:  ## Markdown report of the training run in ARTIFACTS/model

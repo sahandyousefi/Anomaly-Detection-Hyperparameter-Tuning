@@ -216,6 +216,10 @@ All candidates are fitted on the same folds with the same protocol and sorted by
 
 Each candidate is also compared with the selected model $A$ (the first row) by a paired block bootstrap of the test difference $\Delta = \mathrm{AP}_A - \mathrm{AP}_B$: the same step multiplicities are applied to both score vectors in every replicate, which removes the sampling variation the two models share. The table reports $\Delta$, its percentile interval, and the share of replicates with $\Delta^\ast \le 0$. An interval that contains zero means the test period cannot distinguish the two models, whatever their validation ranking. The number of replicates and the confidence level are set by `evaluation.bootstrap_resamples` and `evaluation.confidence_level`.
 
+### Champion-challenger
+
+A retrained or retuned model is compared with the one in use on the test rows both were scored on. Every training run writes the step, label, score, and alert decision of each test row to `test_scores.csv`, and `fraud-detection compare-runs` joins two runs after checking that they share the data digest, the rows, the steps, and the labels. With $n_{10}$ rows classified correctly by the champion only and $n_{01}$ by the challenger only, the exact McNemar test (McNemar, 1947) refers $n_{01}$ to $\mathrm{Bin}(n_{01} + n_{10}, 1/2)$, the paired test recommended by Dietterich (1998) for two classifiers evaluated once on the same test set. Because the test counts a missed fraud and a false alert alike, the discordant rows are also split into frauds caught by one run only and false alerts raised by one run only. The ranking comparison is the paired block bootstrap of $\mathrm{AP}_{challenger} - \mathrm{AP}_{champion}$ described above. The McNemar test assumes independent rows; within-step dependence makes its p-value optimistic, and the bootstrap interval is the primary evidence.
+
 ## 10. Explanations
 
 For the boosted models, exact TreeSHAP values (Lundberg and Lee, 2017; Lundberg et al., 2020) are computed in log-odds space, where they are additive, $f(x) = \phi_0 + \sum_j \phi_j(x)$. Other families use the model-agnostic permutation estimator on the probability scale; the two scales are not comparable.
@@ -275,6 +279,8 @@ Dal Pozzolo, A., Caelen, O., Johnson, R. A., and Bontempi, G. (2015). Calibratin
 
 Davis, J., and Goadrich, M. (2006). The relationship between precision-recall and ROC curves. *Proceedings of the 23rd International Conference on Machine Learning*, 233-240.
 
+Dietterich, T. G. (1998). Approximate statistical tests for comparing supervised classification learning algorithms. *Neural Computation*, 10(7), 1895-1923.
+
 Efron, B., and Tibshirani, R. J. (1993). *An Introduction to the Bootstrap*. Chapman and Hall.
 
 Elkan, C. (2001). The foundations of cost-sensitive learning. *Proceedings of the 17th International Joint Conference on Artificial Intelligence*, 973-978.
@@ -300,6 +306,8 @@ Lundberg, S. M., and Lee, S.-I. (2017). A unified approach to interpreting model
 Lundberg, S. M., Erion, G., Chen, H., DeGrave, A., Prutkin, J. M., Nair, B., Katz, R., Himmelfarb, J., Bansal, N., and Lee, S.-I. (2020). From local explanations to global understanding with explainable AI for trees. *Nature Machine Intelligence*, 2, 56-67.
 
 Massey, F. J. (1951). The Kolmogorov-Smirnov test for goodness of fit. *Journal of the American Statistical Association*, 46(253), 68-78.
+
+McNemar, Q. (1947). Note on the sampling error of the difference between correlated proportions or percentages. *Psychometrika*, 12(2), 153-157.
 
 Platt, J. (1999). Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods. In *Advances in Large Margin Classifiers*, MIT Press, 61-74.
 
