@@ -114,6 +114,18 @@ The test period of PaySim covers a few days and a limited number of frauds, so p
 Phases 0 to 9 deliver a single scored threshold evaluated with uncertainty. A review team works under a fixed capacity, the label rate of a new period is unknown at scoring time, and the main PaySim fraud pattern (a transfer to an intermediate account followed by a cash-out) is visible only through the relations between accounts. This phase adds the decision policies, features, and comparisons that address these points.
 
 
+## Phase 11: Serving fidelity and adaptive decisions
+
+Two gaps remain between the offline protocol and operation. The scoring service rebuilds point-in-time features from a batch of raw transactions, so a single incoming transaction cannot be scored without its account history, and nothing tests that online and offline features agree. The decision threshold is fixed on validation, although the fraud rate and the score distribution of later periods move, and labels arrive late. This phase adds an incremental feature state, decision rules with stated guarantees or explicit adaptation, and monitoring that detects when the conditions of the threshold choice no longer hold.
+
+- [ ] Incremental account-state store that updates the point-in-time features one step at a time, with a property test that streaming and batch features agree on the same log
+- [ ] Scoring service backed by the account-state store, so a request carries only the incoming transactions; the state snapshot is versioned with the artifact
+- [ ] Class-conditional split-conformal threshold: the threshold is an order statistic of the validation fraud scores, so that expected recall on an exchangeable test period is at least $1 - \alpha$ (Vovk et al., 2005; Angelopoulos and Bates, 2023), with realised recall reported per backtest window
+- [ ] Threshold adaptation under estimated prior shift: posteriors adjusted to the EM estimate of the new period, the cost-optimal threshold re-derived from them, and test cost compared with the fixed validation threshold
+- [ ] Sequential change detection (Page-Hinkley test, Page, 1954) on the per-step alert rate and mean score, added to the drift command and evaluated on synthetic logs with an injected shift
+- [ ] Positive-unlabelled correction for delayed labels (Elkan and Noto, 2008) as a third treatment in the label-delay experiment
+- [ ] Retraining-cadence simulation: a static model against retraining every $h$ steps over the backtest horizon, with cost and PR-AUC per window
+
 ## Requires the PaySim file
 
 These items need the real dataset, which is not available in CI. They are run locally and are not part of the ordered phases.
