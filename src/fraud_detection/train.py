@@ -19,7 +19,9 @@ type, amount band, and account history, ``validation_test_drift.csv`` with the
 shift of every feature and of the score from validation to test,
 ``test_intervals.csv`` with block bootstrap intervals of the test metrics (when
 ``evaluation.bootstrap_resamples`` is positive), the top-k-per-step alert
-cap in ``metrics.json`` (when ``evaluation.review_capacity`` is set),
+cap in ``metrics.json`` (when ``evaluation.review_capacity`` is set), the
+label-free EM estimate of the test fraud rate next to the observed rate in
+``metrics.json`` (``prior_shift``),
 ``figures/`` with the test
 precision-recall curve at the chosen threshold and the test reliability
 diagram, and ``artifact/``, a
@@ -69,6 +71,7 @@ from fraud_detection.evaluation.metrics import (
     plot_precision_recall,
     ranking_report,
 )
+from fraud_detection.evaluation.prior_shift import calibrated_prior_shift
 from fraud_detection.evaluation.segments import segment_frame, segment_metrics
 from fraud_detection.evaluation.thresholds import (
     ThresholdChoice,
@@ -128,6 +131,10 @@ class TrainingResult:
         chosen on validation under ``evaluation.review_capacity``, and the
         validation and test metrics of that policy; ``None`` when no capacity
         is configured.
+    prior_shift
+        Fraud rate of the test fold estimated without its labels (EM after
+        Platt calibration on validation), with the observed rate; ``None``
+        when the validation fold lacks one of the classes.
     """
 
     model: FraudModel
@@ -142,6 +149,7 @@ class TrainingResult:
     intervals: pd.DataFrame | None = None
     figures: dict[str, Figure] = field(default_factory=dict)
     capacity: dict[str, Any] | None = None
+    prior_shift: dict[str, Any] | None = None
 
 
 def load_dataset(config: Config, synthetic_rows: int | None = None) -> pd.DataFrame:
@@ -309,6 +317,11 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         capacity = _capacity_policy(
             split, folds, validation_scores, test_scores, choice.threshold, config
         )
+    prior_shift = None
+    if folds.y_validation.nunique() == 2:
+        prior_shift = calibrated_prior_shift(
+            folds.y_validation, validation_scores, test_scores, folds.y_test
+        )
     drift = drift_report(
         folds.X_validation.assign(**{SCORE_COLUMN: validation_scores}),
         folds.X_test.assign(**{SCORE_COLUMN: test_scores}),
@@ -334,6 +347,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         intervals=intervals,
         figures=_test_figures(folds.y_test, test_scores, choice.threshold, test),
         capacity=capacity,
+        prior_shift=prior_shift,
     )
 
 
@@ -403,6 +417,8 @@ def save_artifacts(
     }
     if result.capacity is not None:
         metrics["capacity"] = result.capacity
+    if result.prior_shift is not None:
+        metrics["prior_shift"] = result.prior_shift
     paths["metrics"].write_text(json.dumps(_json_safe(metrics), indent=2) + "\n")
     result.splits.to_csv(paths["splits"])
     result.segments.to_csv(paths["segments"], index=False)

@@ -188,6 +188,16 @@ A single chronological split gives one test period. The rolling-origin backtest 
 
 Fraud labels arrive after a chargeback or an investigation, so at retraining time the latest transactions have no confirmed label. The experiment (`fraud-detection label-delay`) withholds the labels of the last $d$ training steps, $[T_{train} - d + 1, T_{train}]$, refits the model, and reports the test PR-AUC difference $\Delta(d) = \mathrm{AP}(d) - \mathrm{AP}(0)$. Two treatments of the unlabelled rows are compared: `drop` trains on matured labels only, and `as_legitimate` keeps the rows with label 0, so their frauds become label noise. Validation and test labels are kept, which isolates the effect on the training data; in production the validation period would be delayed as well. Point-in-time features depend on transactions, not labels, and are not rebuilt. With `evaluation.bootstrap_resamples` above zero, $\Delta(d)$ receives a paired block bootstrap interval over test steps.
 
+### Fraud rate of an unlabelled period
+
+Labels of the period being scored are not available at scoring time, but the volume of fraud it contains matters for staffing and for reading drift. Under prior shift, $p(x \mid y)$ is unchanged and only the prior moves from $\pi_s$ on a labelled source period to an unknown $\pi_t$. The training run fits a Platt calibrator on the validation fold, so that the calibrated test scores $p_i$ are posteriors under $\pi_s$, the validation fraud rate, and estimates $\pi_t$ with the EM procedure of Saerens et al. (2002):
+
+$$
+p_i(\pi) = \frac{(\pi / \pi_s) \, p_i}{(\pi / \pi_s) \, p_i + ((1 - \pi) / (1 - \pi_s)) \, (1 - p_i)}, \qquad \pi^{(m + 1)} = \frac{1}{n} \sum_{i=1}^{n} p_i\bigl(\pi^{(m)}\bigr),
+$$
+
+starting from $\pi^{(0)} = \pi_s$. The mean calibrated score $\bar{p}$, which is the first EM step, is reported as the reference estimate, and both are compared with the observed test fraud rate in `metrics.json` (`prior_shift`) and in the run report. The estimate is unbiased only if the calibration holds on validation and the class-conditional densities do not change; a new fraud pattern violates the second assumption, and the gap between the EM estimate and the observed rate then measures more than sampling error.
+
 ### Calibration
 
 Platt scaling (Platt, 1999) and isotonic regression (Zadrozny and Elkan, 2002) are fitted on held-out scores. Calibration is assessed with the Brier score (Brier, 1950), its skill relative to the constant prediction $\pi$, and reliability curves.
@@ -292,6 +302,8 @@ Massey, F. J. (1951). The Kolmogorov-Smirnov test for goodness of fit. *Journal 
 Platt, J. (1999). Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods. In *Advances in Large Margin Classifiers*, MIT Press, 61-74.
 
 Prokhorenkova, L., Gusev, G., Vorobev, A., Dorogush, A. V., and Gulin, A. (2018). CatBoost: Unbiased boosting with categorical features. *Advances in Neural Information Processing Systems 31*.
+
+Saerens, M., Latinne, P., and Decaestecker, C. (2002). Adjusting the outputs of a classifier to new a priori probabilities: A simple procedure. *Neural Computation*, 14(1), 21-41.
 
 Saito, T., and Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLoS ONE*, 10(3), e0118432.
 

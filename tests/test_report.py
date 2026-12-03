@@ -51,6 +51,7 @@ def test_report_covers_training_outputs(outputs: Path) -> None:
         "## Block bootstrap intervals of the test metrics",
         "## Test metrics by segment",
         "## Validation-to-test drift",
+        "## Test fraud rate estimated without labels",
     ):
         assert heading in report
     assert "## Label delay" not in report

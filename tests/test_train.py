@@ -69,6 +69,10 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
     intervals = result.intervals
     assert intervals.loc["pr_auc", "estimate"] == pytest.approx(result.test["pr_auc"])
     assert (intervals["lower"] <= intervals["upper"]).all()
+    shift = result.prior_shift
+    assert shift["observed_rate"] == pytest.approx(result.test["prevalence"])
+    assert 0 < shift["em_prior"] < 1
+    assert shift["em_converged"]
 
 
 def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
@@ -81,6 +85,9 @@ def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
     assert metrics["synthetic_data"] is True
     assert metrics["model"] == "xgboost"
     assert metrics["test"]["pr_auc"] == pytest.approx(result.test["pr_auc"])
+    assert metrics["prior_shift"]["em_prior"] == pytest.approx(
+        result.prior_shift["em_prior"]
+    )
     assert json.loads(paths["features"].read_text()) == result.features
     segments = pd.read_csv(paths["segments"])
     assert len(segments) == len(result.segments)

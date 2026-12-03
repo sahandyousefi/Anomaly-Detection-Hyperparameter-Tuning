@@ -3,7 +3,8 @@
 Collects the files written by ``fraud-detection train`` into one document:
 provenance (data source and digest, package version, model, seed), fold
 sizes, validation and test metrics at the chosen threshold, the alert-capacity
-policy when configured, block bootstrap intervals, test metrics by segment,
+policy when configured, the label-free estimate of the test fraud rate, block
+bootstrap intervals, test metrics by segment,
 validation-to-test drift, and links to the test-fold figures. Tables from
 ``fraud-detection backtest`` and ``fraud-detection label-delay`` are appended
 when their output directories are given.
@@ -59,6 +60,14 @@ CAPACITY_METRICS: tuple[str, ...] = (
     "recall",
     "normalized_cost",
 )
+PRIOR_SHIFT_ROWS: dict[str, str] = {
+    "source_prior": "Validation fraud rate (reference)",
+    "mean_posterior": "Mean calibrated score on test",
+    "em_prior": "EM estimate (Saerens et al., 2002)",
+    "observed_rate": "Observed test fraud rate",
+    "mean_posterior_error": "Absolute error of the mean score",
+    "em_error": "Absolute error of the EM estimate",
+}
 DRIFT_ROWS = 10
 FIGURES: dict[str, str] = {
     "precision_recall": "Precision-recall curve of the test fold",
@@ -134,6 +143,21 @@ def capacity_section(capacity: dict[str, Any]) -> str:
         "admits more than k rows.\n\n"
     )
     return intro + markdown_table(table)
+
+
+def prior_shift_section(prior_shift: dict[str, Any]) -> str:
+    """Label-free estimates of the test fraud rate against the observed rate."""
+    lines = ["| Quantity | Value |", "|---|---|"]
+    lines += [
+        f"| {label} | {_format_value(prior_shift.get(key))} |"
+        for key, label in PRIOR_SHIFT_ROWS.items()
+    ]
+    converged = "converged" if prior_shift.get("em_converged") else "did not converge"
+    note = (
+        "Test scores are Platt-calibrated on the validation fold; the EM "
+        f"iteration {converged} after {prior_shift.get('em_iterations')} steps.\n\n"
+    )
+    return note + "\n".join(lines) + "\n"
 
 
 def drift_section(drift: pd.DataFrame, n_rows: int = DRIFT_ROWS) -> str:
@@ -261,6 +285,11 @@ def build_report(
         sections += [
             "## Alert-capacity policy\n",
             capacity_section(metrics["capacity"]),
+        ]
+    if "prior_shift" in metrics:
+        sections += [
+            "## Test fraud rate estimated without labels\n",
+            prior_shift_section(metrics["prior_shift"]),
         ]
     intervals = _read_csv(run_dir / "test_intervals.csv", index_col="metric")
     if intervals is not None:

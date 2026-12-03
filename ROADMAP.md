@@ -43,7 +43,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |-- evaluation/                # metrics.py, thresholds.py, calibration.py,
 |   |                              # resampling_comparison.py, model_comparison.py,
 |   |                              # uncertainty.py, segments.py, backtest.py,
-|   |                              # label_delay.py, capacity.py
+|   |                              # label_delay.py, capacity.py, prior_shift.py
 |   |-- explain/                   # shap_analysis.py, local_explanations.py,
 |   |                              # reason_codes.py, importance_comparison.py,
 |   |                              # stability.py
@@ -110,7 +110,6 @@ The test period of PaySim covers a few days and a limited number of frauds, so p
 
 Phases 0 to 9 deliver a single scored threshold evaluated with uncertainty. A review team works under a fixed capacity, the label rate of a new period is unknown at scoring time, and the main PaySim fraud pattern (a transfer to an intermediate account followed by a cash-out) is visible only through the relations between accounts. This phase adds the decision policies, features, and comparisons that address these points.
 
-- [ ] Label-free estimate of the test-period fraud rate by the EM prior-shift adjustment of Saerens et al. (2002), compared with the observed rate
 - [ ] Example-dependent cost-sensitive training (sample weights from the amount), compared with cost handling at the threshold only (Elkan, 2001)
 - [ ] Champion-challenger comparison of two training runs on the same test fold: McNemar test on the alert decisions and paired block bootstrap of the PR-AUC difference
 - [ ] Property-based tests (Hypothesis) for point-in-time features: changing or reordering later rows never changes the features of earlier rows
@@ -200,3 +199,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-02: Figures in the run report: precision-recall curve with the operating point and reliability diagram of the test fold, written by `train` and linked from `report.md`
 - [x] 2026-12-02: Alert-capacity policy: flag the top $k$ scores per step under a review budget, choose $k$ on validation, and report recall and precision at the budget
 - [x] 2026-12-02: Point-in-time network features: distinct senders to the destination, share of its inflows that are transfers, and earlier inflows (all and transfers) to the originator, which mark accounts that pay out money they received, from earlier rows only, with an ablation flag
+- [x] 2026-12-03: Label-free estimate of the test-period fraud rate by the EM prior-shift adjustment of Saerens et al. (2002), compared with the observed rate
