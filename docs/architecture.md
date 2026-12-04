@@ -94,7 +94,7 @@ The `Makefile` chains these commands (`make tune train-tuned evaluate`) and runs
 
 ## Design decisions
 
-**One feature path for training and scoring.** The HTTP service and the `score` command call the same feature builder as training, on raw transactions plus the account history that precedes them. The artifact stores the ordered feature list and dtypes, and its version is a digest of that content; a request whose features do not match is rejected rather than coerced. This removes the most common source of training and serving skew in tabular models.
+**One feature path for training and scoring.** The HTTP service and the `score` command call the same feature builder as training, on raw transactions plus the account history that precedes them. The service can instead hold that history as an incremental account state (`features.state`), whose features agree with the batch builder on the same log; a property test with Hypothesis checks this agreement on random logs and random request boundaries. The artifact stores the ordered feature list and dtypes, and its version is a digest of that content; a request whose features do not match is rejected rather than coerced. This removes the most common source of training and serving skew in tabular models.
 
 **A single model interface.** Every family implements `fit(train, X_validation, y_validation, params, seed)` and `predict_scores(X)`. Thresholding, evaluation, explanation, tuning, and packaging depend only on this interface, so a new family needs one module and an entry in `models.base.MODEL_REGISTRY`.
 
@@ -104,6 +104,6 @@ The `Makefile` chains these commands (`make tune train-tuned evaluate`) and runs
 
 ## Limitations
 
-- Point-in-time features require the earlier transactions of each account at scoring time. The service receives that history in the request; it does not keep account state between requests.
+- Point-in-time features require the earlier transactions of each account at scoring time. With a stored account state the service keeps them in memory in one process; the state is not shared across replicas, is not persisted while the service runs, and absorbs a retried request twice, since transactions are not deduplicated by identifier. Memory grows with the number of accounts and of distinct sender-receiver pairs.
 - Feature construction runs in memory with pandas. The full PaySim log (6.36 million rows) fits on a workstation, but a larger log would need a chunked or out-of-core implementation of the account aggregates.
 - The artifact is a pickled model. It is portable only across compatible versions of the model library; `metrics.json` records the versions used in training, but loading does not check them.

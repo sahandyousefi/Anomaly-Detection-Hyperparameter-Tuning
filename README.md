@@ -197,7 +197,7 @@ curl -s http://127.0.0.1:8000/score -H "Content-Type: application/json" -d '{
 }'
 ```
 
-The response holds the score, the alert decision at the stored threshold, and reason codes for flagged transactions. `GET /health` reports the loaded artifact and `GET /schema` its feature schema. Earlier transactions of the accounts involved are passed in `history` so that point-in-time features match training. `make docker-up` runs the same service in a container with the artifact mounted read-only.
+The response holds the score, the alert decision at the stored threshold, and reason codes for flagged transactions. `GET /health` reports the loaded artifact and `GET /schema` its feature schema. Point-in-time features need the earlier transactions of the accounts involved. An artifact trained with `fraud-detection train --account-state` carries the account state after the training log; the service then builds these features from the state, absorbs each scored request into it, and rejects a request whose step is earlier than the latest absorbed step (status 409). Without a stored state, or when a request supplies it, the earlier transactions are passed in `history`, which leaves any stored state unchanged. `make docker-up` runs the same service in a container with the artifact mounted read-only.
 
 ### Experiment tracking
 

@@ -3,10 +3,11 @@
 Requests carry raw transactions in PaySim layout. The service rebuilds the
 model features itself, so clients never compute features and a change of the
 feature pipeline cannot be silently bypassed. Point-in-time account features
-need the earlier transactions of each account, which a stateless service does
-not hold; clients pass them in ``history`` (in production this would come
-from a feature store). History rows are used only to build features and are
-not scored.
+need the earlier transactions of each account. When the artifact holds an
+account state, the service keeps that history itself and a request carries
+only the transactions to score. Otherwise clients pass the history in
+``history`` (in production this would come from a feature store). History
+rows are used only to build features and are not scored.
 """
 
 from __future__ import annotations
@@ -82,7 +83,10 @@ class ScoreRequest(BaseModel):
     history: list[Transaction] = Field(
         default_factory=list,
         max_length=MAX_HISTORY,
-        description="Earlier transactions of the accounts involved; not scored.",
+        description=(
+            "Earlier transactions of the accounts involved; not scored. When "
+            "given, features are built from it and the account state is not used."
+        ),
     )
     schema_version: str | None = Field(
         default=None,
@@ -134,6 +138,12 @@ class HealthResponse(BaseModel):
     schema_version: str
     package_version: str
     synthetic_data: bool
+    state_open_step: int | None = Field(
+        default=None, description="Latest step in the account state, if any."
+    )
+    state_accounts: int | None = Field(
+        default=None, description="Accounts with committed history in the state."
+    )
 
 
 class FeatureSchemaResponse(BaseModel):

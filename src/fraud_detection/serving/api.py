@@ -9,10 +9,18 @@ Endpoints:
 The service loads one artifact written by the training run (see
 :mod:`fraud_detection.serving.artifact`) from the directory in the
 ``FRAUD_DETECTION_ARTIFACT`` environment variable, or from the argument of
-:func:`create_app`. Reason codes come from exact TreeSHAP values and are
-computed only for flagged transactions, which keeps the cost of a request
-proportional to its alert volume. Models without a TreeSHAP path return
-flagged transactions without reasons.
+:func:`create_app`. If the artifact holds an account state (``train
+--account-state``), a request without ``history`` is scored from that state,
+and its transactions are then absorbed into it, so the service follows the
+stream as the offline feature builder follows the log. Updates are serialised
+by a lock, and a request with a step earlier than the latest one absorbed is
+rejected with status 409. A request that carries ``history`` is scored from
+that history alone and leaves the state unchanged.
+
+Reason codes come from exact TreeSHAP values and are computed only for
+flagged transactions, which keeps the cost of a request proportional to its
+alert volume. Models without a TreeSHAP path return flagged transactions
+without reasons.
 
 Run with::
 
@@ -24,6 +32,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -37,6 +46,7 @@ from fraud_detection import __version__
 from fraud_detection.data.schema import BALANCE_COLUMNS
 from fraud_detection.explain.reason_codes import reasons_for_row
 from fraud_detection.explain.shap_analysis import tree_shap
+from fraud_detection.features.state import StepOrderError
 from fraud_detection.models.gbm import BoostedModel
 from fraud_detection.serving.artifact import (
     ModelArtifact,
@@ -55,6 +65,9 @@ from fraud_detection.serving.schemas import (
 )
 
 ARTIFACT_ENV = "FRAUD_DETECTION_ARTIFACT"
+
+# One process serves one artifact, so a module lock is enough
+_STATE_LOCK = threading.Lock()
 
 
 class SchemaVersionConflict(Exception):
@@ -78,11 +91,18 @@ def _check_request(artifact: ModelArtifact, request: ScoreRequest) -> None:
 
 
 def _feature_rows(artifact: ModelArtifact, request: ScoreRequest) -> pd.DataFrame:
-    """Model inputs of the scored transactions, built together with history.
+    """Model inputs of the scored transactions.
 
     Scored transactions also act as history for later scored transactions of
-    the same accounts, as rows of the training log do.
+    the same accounts, as rows of the training log do. Without request
+    history the account state supplies the earlier transactions and absorbs
+    the scored ones.
     """
+    if artifact.state is not None and not request.history:
+        frame = transactions_frame(request.transactions)
+        with _STATE_LOCK:
+            table = artifact.state.process(frame)
+        return artifact.schema.validate(table)
     log = transactions_frame([*request.history, *request.transactions])
     features = artifact.build_features(log)
     return features.iloc[len(request.history) :]
@@ -130,6 +150,8 @@ def score_request(artifact: ModelArtifact, request: ScoreRequest) -> ScoreRespon
         If the request names a schema version other than the artifact's.
     SchemaMismatchError
         If the transactions lack fields the feature schema requires.
+    StepOrderError
+        If the account state has already moved past a requested step.
     """
     _check_request(artifact, request)
     X = _feature_rows(artifact, request)
@@ -205,6 +227,10 @@ def create_app(
     async def _schema_mismatch(_: Request, exc: SchemaMismatchError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
 
+    @app.exception_handler(StepOrderError)
+    async def _step_order(_: Request, exc: StepOrderError) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     @app.exception_handler(SchemaVersionConflict)
     async def _version_conflict(_: Request, exc: SchemaVersionConflict) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": str(exc)})
@@ -212,12 +238,15 @@ def create_app(
     @app.get("/health", response_model=HealthResponse)
     def health(request: Request) -> HealthResponse:
         loaded = _loaded(request)
+        state = loaded.state.summary() if loaded.state is not None else {}
         return HealthResponse(
             status="ok",
             model=str(loaded.metadata.get("model", "unknown")),
             schema_version=loaded.schema.version,
             package_version=__version__,
             synthetic_data=bool(loaded.metadata.get("synthetic_data", False)),
+            state_open_step=state.get("open_step"),
+            state_accounts=state.get("accounts"),
         )
 
     @app.get("/schema", response_model=FeatureSchemaResponse)

@@ -19,6 +19,7 @@ from fraud_detection.config import (
 from fraud_detection.data.schema import BALANCE_COLUMNS
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.features.build import build_features, feature_columns
+from fraud_detection.features.state import AccountStateStore
 from fraud_detection.serving.api import ARTIFACT_ENV, create_app, score_request
 from fraud_detection.serving.artifact import (
     FeatureSchema,
@@ -264,3 +265,78 @@ def test_artifact_loaded_from_environment(artifact, tmp_path, monkeypatch) -> No
     with TestClient(create_app()) as client:
         body = client.get("/health").json()
     assert body["schema_version"] == artifact.schema.version
+
+
+STATE_CUTOFF = 20
+
+
+def _stateful(artifact: ModelArtifact, log: pd.DataFrame) -> ModelArtifact:
+    early = log[log["step"] <= STATE_CUTOFF].drop(columns=LABELS)
+    state = AccountStateStore.from_log(early, artifact.schema.feature_config)
+    return replace(artifact, state=state)
+
+
+def _later(log: pd.DataFrame, rows: list[dict]) -> tuple[pd.Index, list[dict]]:
+    positions = np.flatnonzero(log["step"].to_numpy() > STATE_CUTOFF)
+    return log.index[positions], [rows[i] for i in positions]
+
+
+def test_state_replaces_request_history(artifact, log, rows) -> None:
+    served = _stateful(artifact, log)
+    index, later = _later(log, rows)
+    with TestClient(create_app(served)) as client:
+        response = client.post("/score", json={"transactions": later})
+    assert response.status_code == 200
+    table = build_features(log, artifact.schema.feature_config)
+    expected = artifact.score(table.loc[index])
+    scores = np.array([r["score"] for r in response.json()["results"]])
+    np.testing.assert_allclose(scores, expected, rtol=1e-6)
+
+
+def test_consecutive_requests_follow_the_stream(artifact, log, rows) -> None:
+    served = replace(_stateful(artifact, log), model=PriorCountModel())
+    index, later = _later(log, rows)
+    early_part = log.loc[index, "step"].to_numpy() <= 25
+    batches = [
+        [r for r, keep in zip(later, mask, strict=True) if keep]
+        for mask in (early_part, ~early_part)
+    ]
+    with TestClient(create_app(served)) as client:
+        responses = [client.post("/score", json={"transactions": b}) for b in batches]
+    scores = [r["score"] for resp in responses for r in resp.json()["results"]]
+    table = build_features(log, artifact.schema.feature_config).loc[index]
+    expected = np.r_[
+        table["dest_prior_count"].to_numpy()[early_part],
+        table["dest_prior_count"].to_numpy()[~early_part],
+    ]
+    np.testing.assert_allclose(scores, expected)
+
+
+def test_request_behind_the_state_conflicts(artifact, log, rows) -> None:
+    served = _stateful(artifact, log)
+    early = [r for r in rows if r["step"] < STATE_CUTOFF][:3]
+    with TestClient(create_app(served)) as client:
+        response = client.post("/score", json={"transactions": early})
+    assert response.status_code == 409
+    assert "after step" in response.json()["detail"]
+
+
+def test_request_history_leaves_the_state_unchanged(artifact, log, rows) -> None:
+    served = _stateful(artifact, log)
+    before = served.state.summary()
+    _, later = _later(log, rows)
+    with TestClient(create_app(served)) as client:
+        response = client.post(
+            "/score", json={"history": rows[:10], "transactions": later[:5]}
+        )
+    assert response.status_code == 200
+    assert served.state.summary() == before
+
+
+def test_health_reports_state(artifact, log, client) -> None:
+    assert client.get("/health").json()["state_open_step"] is None
+    served = _stateful(artifact, log)
+    with TestClient(create_app(served)) as stateful:
+        body = stateful.get("/health").json()
+    assert body["state_open_step"] == STATE_CUTOFF
+    assert body["state_accounts"] == served.state.n_accounts
