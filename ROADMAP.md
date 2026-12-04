@@ -37,7 +37,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |-- report.py                  # Markdown report of a training run
 |   |-- data/                      # load.py, split.py, resample.py, synthetic.py,
 |   |                              # versioning.py, cost_weights.py
-|   |-- features/                  # build.py, network.py, sequence.py
+|   |-- features/                  # build.py, network.py, sequence.py, state.py
 |   |-- models/                    # base.py, baselines.py, gbm.py, unsupervised.py,
 |   |                              # autoencoder.py, neural.py, feedforward.py,
 |   |                              # sequence.py, hybrid.py
@@ -118,7 +118,6 @@ Phases 0 to 9 deliver a single scored threshold evaluated with uncertainty. A re
 
 Two gaps remain between the offline protocol and operation. The scoring service rebuilds point-in-time features from a batch of raw transactions, so a single incoming transaction cannot be scored without its account history, and nothing tests that online and offline features agree. The decision threshold is fixed on validation, although the fraud rate and the score distribution of later periods move, and labels arrive late. This phase adds an incremental feature state, decision rules with stated guarantees or explicit adaptation, and monitoring that detects when the conditions of the threshold choice no longer hold.
 
-- [ ] Incremental account-state store that updates the point-in-time features one step at a time, with a property test that streaming and batch features agree on the same log
 - [ ] Scoring service backed by the account-state store, so a request carries only the incoming transactions; the state snapshot is versioned with the artifact
 - [ ] Class-conditional split-conformal threshold: the threshold is an order statistic of the validation fraud scores, so that expected recall on an exchangeable test period is at least $1 - \alpha$ (Vovk et al., 2005; Angelopoulos and Bates, 2023), with realised recall reported per backtest window
 - [ ] Threshold adaptation under estimated prior shift: posteriors adjusted to the EM estimate of the new period, the cost-optimal threshold re-derived from them, and test cost compared with the fixed validation threshold
@@ -216,3 +215,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-03: Example-dependent cost-sensitive training, part 2: `cost-weighting` command comparing amount-weighted training with cost handling at the threshold only (Elkan, 2001) on the same folds, with test cost and a paired bootstrap interval of the difference
 - [x] 2026-12-03: Champion-challenger comparison of two training runs on the same test fold: McNemar test on the alert decisions and paired block bootstrap of the PR-AUC difference
 - [x] 2026-12-03: Property-based tests (Hypothesis) for point-in-time features: changing or reordering later rows never changes the features of earlier rows
+- [x] 2026-12-04: Incremental account-state store that updates the point-in-time features one step at a time, with a property test that streaming and batch features agree on the same log

@@ -1,0 +1,341 @@
+r"""Incremental account state for point-in-time features.
+
+:func:`fraud_detection.features.build.build_features` computes every feature
+from a complete chronological log. A scoring service sees transactions one
+step at a time and cannot rebuild the history of each account on every
+request. :class:`AccountStateStore` keeps the sufficient statistics of the
+point-in-time features per account and updates them as steps close, so that
+the features of a new transaction are a lookup rather than a scan of the log.
+
+For each account :math:`u` in role :math:`r` the store holds the count
+:math:`n`, a reference amount :math:`c` (the smallest amount in the first step
+of :math:`u`), the shifted sums :math:`S_1 = \sum (a_i - c)` and
+:math:`S_2 = \sum (a_i - c)^2`, and the latest step. The mean and population
+variance follow as
+
+.. math::
+
+    \bar a = c + S_1 / n, \qquad \hat\sigma^2 = S_2 / n - (S_1 / n)^2,
+
+the same shifted form the batch code uses. The network features need the set
+of distinct senders and the inflow and transfer-inflow counts of each account,
+and the histories keep the last :math:`L` elements in a bounded deque.
+
+Rows of one step are buffered until a later step arrives, because the batch
+features exclude same-step rows (PaySim records no order within an hour). A
+step is therefore committed to the statistics only when it is closed, and
+rows from a step earlier than the open one are rejected.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from fraud_detection.config import FeaturesConfig
+from fraud_detection.features.build import (
+    ACCOUNT_ROLES,
+    add_balance_features,
+    add_transaction_features,
+    feature_columns,
+)
+from fraud_detection.features.network import NETWORK_FEATURES
+from fraud_detection.features.sequence import (
+    HISTORY_SOURCE_FEATURES,
+    history_column,
+)
+
+
+@dataclass(slots=True)
+class AccountMoments:
+    """Sufficient statistics of the earlier amounts of one account."""
+
+    count: int = 0
+    reference: float = float("nan")
+    shifted_sum: float = 0.0
+    shifted_sq_sum: float = 0.0
+    last_step: int = 0
+
+
+@dataclass(slots=True)
+class AccountInflows:
+    """Earlier payments received by one account."""
+
+    count: int = 0
+    transfers: int = 0
+    senders: set[str] = field(default_factory=set)
+
+
+class StepOrderError(ValueError):
+    """Raised when rows arrive for a step that the store has already closed."""
+
+
+class AccountStateStore:
+    """Point-in-time feature state updated one step at a time.
+
+    Parameters
+    ----------
+    config
+        Feature switches, as for :func:`~fraud_detection.features.build.build_features`.
+    time_column
+        Integer time index.
+
+    Notes
+    -----
+    Feeding a log step by step through :meth:`process` gives the same feature
+    values as ``build_features`` on the whole log, up to floating-point
+    summation order. Memory grows with the number of distinct accounts and,
+    for the distinct-sender feature, with the number of distinct
+    sender-receiver pairs.
+    """
+
+    def __init__(
+        self, config: FeaturesConfig | None = None, time_column: str = "step"
+    ) -> None:
+        self.config = config or FeaturesConfig()
+        self.time_column = time_column
+        self.moments: dict[str, dict[str, AccountMoments]] = {
+            role: {} for role in ACCOUNT_ROLES
+        }
+        self.inflows: dict[str, AccountInflows] = {}
+        self.histories: dict[str, dict[str, deque]] = {
+            role: {} for role in self.config.history_roles
+        }
+        self.open_step: int | None = None
+        self._pending: list[pd.DataFrame] = []
+
+    @property
+    def n_accounts(self) -> int:
+        """Number of distinct accounts with committed history in any role."""
+        names: set[str] = set(self.inflows)
+        for table in self.moments.values():
+            names.update(table)
+        return len(names)
+
+    def features(self, batch: pd.DataFrame) -> pd.DataFrame:
+        """Features of the rows of one step from the history before that step.
+
+        The batch is not added to the state; call :meth:`update` for that.
+
+        Parameters
+        ----------
+        batch
+            Raw transactions, all with the same step, no earlier than the
+            open step.
+
+        Returns
+        -------
+        pandas.DataFrame
+            ``batch`` with the columns of
+            :func:`~fraud_detection.features.build.feature_columns` appended.
+        """
+        step = self._single_step(batch)
+        self._advance_to(step)
+        rows = add_transaction_features(batch)
+        parts = [rows, self._account_features(rows, step)]
+        if self.config.network_features:
+            parts.append(self._network_features(rows))
+        result = pd.concat(parts, axis=1)
+        if self.config.balance_features:
+            result = add_balance_features(result)
+        if self.config.history_length > 0:
+            result = pd.concat([result, self._history_features(rows, step)], axis=1)
+        return result
+
+    def update(self, batch: pd.DataFrame) -> None:
+        """Add raw transactions to the state.
+
+        Rows of the open step are buffered and committed once a later step
+        arrives. Rows from several later steps are committed in step order.
+        """
+        if batch.empty:
+            return
+        for step, rows in self._by_step(batch):
+            self._advance_to(step)
+            self._pending.append(rows)
+
+    def process(self, batch: pd.DataFrame) -> pd.DataFrame:
+        """Compute features step by step and absorb each step into the state.
+
+        Parameters
+        ----------
+        batch
+            Raw transactions from one or more steps, none earlier than the
+            open step. Row order does not matter.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Feature table aligned with ``batch.index``.
+        """
+        if batch.empty:
+            columns = [*batch.columns, *feature_columns(self.config)]
+            return batch.reindex(columns=columns)
+        parts = []
+        for _, rows in self._by_step(batch):
+            parts.append(self.features(rows))
+            self.update(rows)
+        return pd.concat(parts).loc[batch.index]
+
+    def flush(self) -> None:
+        """Commit the buffered step, e.g. at the end of a replayed log."""
+        if self._pending and self.open_step is not None:
+            self._commit(pd.concat(self._pending), self.open_step)
+        self._pending = []
+
+    def _by_step(self, batch: pd.DataFrame) -> Iterator[tuple[int, pd.DataFrame]]:
+        steps = batch[self.time_column].astype("int64")
+        for step in np.unique(steps.to_numpy()):
+            yield int(step), batch[steps.to_numpy() == step]
+
+    def _single_step(self, batch: pd.DataFrame) -> int:
+        steps = np.unique(batch[self.time_column].to_numpy(dtype="int64"))
+        if len(steps) != 1:
+            raise ValueError(
+                f"features() expects rows from exactly one step, got {len(steps)}."
+            )
+        return int(steps[0])
+
+    def _advance_to(self, step: int) -> None:
+        if self.open_step is None:
+            self.open_step = step
+            return
+        if step < self.open_step:
+            raise StepOrderError(
+                f"Step {step} arrived after step {self.open_step} was opened."
+            )
+        if step > self.open_step:
+            self.flush()
+            self.open_step = step
+
+    def _commit(self, rows: pd.DataFrame, step: int) -> None:
+        amount = rows["amount"].to_numpy(dtype="float64")
+        for role, column in ACCOUNT_ROLES.items():
+            self._commit_moments(
+                role, rows[column].astype(str).to_numpy(), amount, step
+            )
+        self._commit_inflows(rows)
+        if self.config.history_length > 0:
+            self._commit_histories(add_transaction_features(rows), step)
+
+    def _commit_moments(
+        self, role: str, keys: np.ndarray, amount: np.ndarray, step: int
+    ) -> None:
+        table = self.moments[role]
+        for key in np.unique(keys):
+            values = amount[keys == key]
+            state = table.get(key)
+            if state is None:
+                state = table[key] = AccountMoments(reference=float(values.min()))
+            shifted = values - state.reference
+            state.count += len(values)
+            state.shifted_sum += float(shifted.sum())
+            state.shifted_sq_sum += float((shifted**2).sum())
+            state.last_step = step
+
+    def _commit_inflows(self, rows: pd.DataFrame) -> None:
+        orig = rows["nameOrig"].astype(str).to_numpy()
+        dest = rows["nameDest"].astype(str).to_numpy()
+        is_transfer = (rows["type"].astype(str) == "TRANSFER").to_numpy()
+        for sender, receiver, transfer in zip(orig, dest, is_transfer, strict=True):
+            state = self.inflows.get(receiver)
+            if state is None:
+                state = self.inflows[receiver] = AccountInflows()
+            state.count += 1
+            state.transfers += int(transfer)
+            state.senders.add(sender)
+
+    def _commit_histories(self, rows: pd.DataFrame, step: int) -> None:
+        values = rows[list(HISTORY_SOURCE_FEATURES)].to_numpy(dtype="float64")
+        # Same within-step order as the batch code: ascending by feature values
+        order = np.lexsort(values.T[::-1])
+        for role, table in self.histories.items():
+            keys = rows[ACCOUNT_ROLES[role]].astype(str).to_numpy()
+            for i in order:
+                history = table.get(keys[i])
+                if history is None:
+                    history = table[keys[i]] = deque(maxlen=self.config.history_length)
+                history.append((step, values[i]))
+
+    def _account_features(self, rows: pd.DataFrame, step: int) -> pd.DataFrame:
+        columns: dict[str, np.ndarray] = {}
+        for role, column in ACCOUNT_ROLES.items():
+            table = self.moments[role]
+            states = [table.get(k) for k in rows[column].astype(str)]
+            count = np.array([s.count if s else 0 for s in states], dtype="int32")
+            mean, std, since = (np.full(len(states), np.nan) for _ in range(3))
+            for i, state in enumerate(states):
+                if state is None:
+                    continue
+                shifted_mean = state.shifted_sum / state.count
+                var = state.shifted_sq_sum / state.count - shifted_mean**2
+                mean[i] = state.reference + shifted_mean
+                std[i] = np.sqrt(max(var, 0.0))
+                since[i] = step - state.last_step
+            columns[f"{role}_prior_count"] = count
+            columns[f"{role}_prior_amount_mean"] = mean
+            columns[f"{role}_prior_amount_std"] = std
+            columns[f"{role}_steps_since_prev"] = since
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = (
+                rows["amount"].to_numpy(dtype="float64")
+                / columns["orig_prior_amount_mean"]
+            )
+        columns["amount_to_orig_prior_mean"] = np.where(
+            np.isfinite(ratio), ratio, np.nan
+        )
+        return pd.DataFrame(columns, index=rows.index)
+
+    def _network_features(self, rows: pd.DataFrame) -> pd.DataFrame:
+        empty = AccountInflows()
+        dest = [self.inflows.get(k, empty) for k in rows["nameDest"].astype(str)]
+        orig = [self.inflows.get(k, empty) for k in rows["nameOrig"].astype(str)]
+        inflows = np.array([s.count for s in dest], dtype="float64")
+        transfers = np.array([s.transfers for s in dest], dtype="float64")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            share = np.where(inflows > 0, transfers / inflows, np.nan)
+        frame = pd.DataFrame(
+            {
+                "dest_prior_distinct_senders": np.array(
+                    [len(s.senders) for s in dest], dtype="int32"
+                ),
+                "dest_prior_transfer_share": share,
+                "orig_prior_inflow_count": np.array(
+                    [s.count for s in orig], dtype="int32"
+                ),
+                "orig_prior_transfer_inflows": np.array(
+                    [s.transfers for s in orig], dtype="int32"
+                ),
+            },
+            index=rows.index,
+        )
+        return frame[list(NETWORK_FEATURES)]
+
+    def _history_features(self, rows: pd.DataFrame, step: int) -> pd.DataFrame:
+        length = self.config.history_length
+        n_source = len(HISTORY_SOURCE_FEATURES)
+        parts = []
+        for role, table in self.histories.items():
+            block = np.full((len(rows), length, n_source + 1), np.nan)
+            keys = rows[ACCOUNT_ROLES[role]].astype(str)
+            for i, key in enumerate(keys):
+                history = table.get(key, ())
+                # Most recent element first, matching lag 1 in the batch code
+                for lag, (when, values) in enumerate(reversed(history)):
+                    block[i, lag, :n_source] = values
+                    block[i, lag, n_source] = step - when
+            names = [
+                history_column(role, lag, feature)
+                for lag in range(1, length + 1)
+                for feature in (*HISTORY_SOURCE_FEATURES, "steps_before")
+            ]
+            parts.append(
+                pd.DataFrame(
+                    block.reshape(len(rows), -1), columns=names, index=rows.index
+                )
+            )
+        return pd.concat(parts, axis=1)
