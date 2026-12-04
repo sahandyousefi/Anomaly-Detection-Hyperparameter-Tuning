@@ -52,6 +52,7 @@ def test_report_covers_training_outputs(outputs: Path) -> None:
         "## Test metrics by segment",
         "## Validation-to-test drift",
         "## Test fraud rate estimated without labels",
+        "## Threshold adapted to the estimated fraud rate",
     ):
         assert heading in report
     assert "## Label delay" not in report

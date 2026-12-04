@@ -73,6 +73,11 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
     assert shift["observed_rate"] == pytest.approx(result.test["prevalence"])
     assert 0 < shift["em_prior"] < 1
     assert shift["em_converged"]
+    adaptation = result.threshold_adaptation
+    assert adaptation.loc["validation_threshold", "cost_change"] == 0
+    assert adaptation.loc["bayes_em_prior", "assumed_prior"] == pytest.approx(
+        shift["em_prior"]
+    )
 
 
 def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
@@ -95,6 +100,8 @@ def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
     assert list(drift.index) == list(result.drift.index)
     intervals = pd.read_csv(paths["intervals"], index_col="metric")
     assert list(intervals.index) == list(result.intervals.index)
+    adaptation = pd.read_csv(paths["threshold_adaptation"], index_col="policy")
+    pd.testing.assert_frame_equal(adaptation, result.threshold_adaptation)
     figures = sorted(f.name for f in paths["figures"].iterdir())
     assert figures == ["precision_recall.png", "reliability.png"]
 

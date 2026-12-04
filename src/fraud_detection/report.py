@@ -160,6 +160,19 @@ def prior_shift_section(prior_shift: dict[str, Any]) -> str:
     return note + "\n".join(lines) + "\n"
 
 
+def threshold_adaptation_section(table: pd.DataFrame) -> str:
+    """Test cost of the fixed threshold against the prior-adapted Bayes rules."""
+    note = (
+        "Each rule is applied once to the test fold. `validation_threshold` is "
+        "the cost-optimal threshold of the validation fold; the `bayes_*` rules "
+        "flag a transaction when its Platt-calibrated posterior, adjusted to "
+        "`assumed_prior`, reaches c_FP / (c_FP + c_FN). The observed-rate rule "
+        "uses the test labels and is a reference only. `cost_change` is "
+        "relative to the validation threshold.\n\n"
+    )
+    return note + markdown_table(table)
+
+
 def drift_section(drift: pd.DataFrame, n_rows: int = DRIFT_ROWS) -> str:
     """Score drift and the features with the largest PSI.
 
@@ -290,6 +303,12 @@ def build_report(
         sections += [
             "## Test fraud rate estimated without labels\n",
             prior_shift_section(metrics["prior_shift"]),
+        ]
+    adaptation = _read_csv(run_dir / "threshold_adaptation.csv", index_col="policy")
+    if adaptation is not None:
+        sections += [
+            "## Threshold adapted to the estimated fraud rate\n",
+            threshold_adaptation_section(adaptation),
         ]
     intervals = _read_csv(run_dir / "test_intervals.csv", index_col="metric")
     if intervals is not None:

@@ -46,7 +46,8 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |                              # resampling_comparison.py, model_comparison.py,
 |   |                              # uncertainty.py, segments.py, backtest.py,
 |   |                              # label_delay.py, capacity.py, prior_shift.py,
-|   |                              # cost_sensitive.py, champion_challenger.py
+|   |                              # cost_sensitive.py, champion_challenger.py,
+|   |                              # threshold_adaptation.py
 |   |-- explain/                   # shap_analysis.py, local_explanations.py,
 |   |                              # reason_codes.py, importance_comparison.py,
 |   |                              # stability.py
@@ -118,7 +119,6 @@ Phases 0 to 9 deliver a single scored threshold evaluated with uncertainty. A re
 
 Two gaps remain between the offline protocol and operation. The scoring service rebuilds point-in-time features from a batch of raw transactions, so a single incoming transaction cannot be scored without its account history, and nothing tests that online and offline features agree. The decision threshold is fixed on validation, although the fraud rate and the score distribution of later periods move, and labels arrive late. This phase adds an incremental feature state, decision rules with stated guarantees or explicit adaptation, and monitoring that detects when the conditions of the threshold choice no longer hold.
 
-- [ ] Threshold adaptation under estimated prior shift: posteriors adjusted to the EM estimate of the new period, the cost-optimal threshold re-derived from them, and test cost compared with the fixed validation threshold
 - [ ] Sequential change detection (Page-Hinkley test, Page, 1954) on the per-step alert rate and mean score, added to the drift command and evaluated on synthetic logs with an injected shift
 - [ ] Positive-unlabelled correction for delayed labels (Elkan and Noto, 2008) as a third treatment in the label-delay experiment
 - [ ] Retraining-cadence simulation: a static model against retraining every $h$ steps over the backtest horizon, with cost and PR-AUC per window
@@ -217,3 +217,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-04: Account-state scoring, part 1: state snapshot versioned with the scoring artifact: `train --account-state` replays the full log, and the manifest records the digest, open step, and number of accounts, checked at load time
 - [x] 2026-12-04: Account-state scoring, part 2: scoring service backed by the account-state store, so a request carries only the incoming transactions, with the state advanced by scored transactions under a lock
 - [x] 2026-12-04: Class-conditional split-conformal threshold: the threshold is an order statistic of the validation fraud scores, so that expected recall on an exchangeable test period is at least $1 - \alpha$ (Vovk et al., 2005; Angelopoulos and Bates, 2023), with realised recall reported per backtest window
+- [x] 2026-12-04: Threshold adaptation under estimated prior shift: posteriors adjusted to the EM estimate of the new period, the cost-optimal threshold re-derived from them, and test cost compared with the fixed validation threshold

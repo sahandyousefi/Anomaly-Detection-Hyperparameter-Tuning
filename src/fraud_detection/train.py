@@ -23,7 +23,9 @@ shift of every feature and of the score from validation to test,
 ``evaluation.bootstrap_resamples`` is positive), the top-k-per-step alert
 cap in ``metrics.json`` (when ``evaluation.review_capacity`` is set), the
 label-free EM estimate of the test fraud rate next to the observed rate in
-``metrics.json`` (``prior_shift``),
+``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
+test cost of the fixed validation threshold against the Bayes rule adapted to
+that estimate,
 ``figures/`` with the test
 precision-recall curve at the chosen threshold and the test reliability
 diagram, and ``artifact/``, a
@@ -75,6 +77,7 @@ from fraud_detection.evaluation.metrics import (
 )
 from fraud_detection.evaluation.prior_shift import calibrated_prior_shift
 from fraud_detection.evaluation.segments import segment_frame, segment_metrics
+from fraud_detection.evaluation.threshold_adaptation import threshold_adaptation
 from fraud_detection.evaluation.thresholds import (
     ThresholdChoice,
     apply_threshold,
@@ -142,6 +145,11 @@ class TrainingResult:
         Fraud rate of the test fold estimated without its labels (EM after
         Platt calibration on validation), with the observed rate; ``None``
         when the validation fold lacks one of the classes.
+    threshold_adaptation
+        Test cost of the validation threshold and of the Bayes rule at the
+        validation, EM-estimated, and observed test fraud rates (see
+        :mod:`fraud_detection.evaluation.threshold_adaptation`); ``None`` under
+        the same condition as ``prior_shift``.
     """
 
     model: FraudModel
@@ -158,6 +166,7 @@ class TrainingResult:
     capacity: dict[str, Any] | None = None
     test_scores: pd.DataFrame | None = None
     prior_shift: dict[str, Any] | None = None
+    threshold_adaptation: pd.DataFrame | None = None
 
 
 def load_dataset(config: Config, synthetic_rows: int | None = None) -> pd.DataFrame:
@@ -341,10 +350,13 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         capacity = _capacity_policy(
             split, folds, validation_scores, test_scores, choice.threshold, config
         )
-    prior_shift = None
+    prior_shift = adaptation = None
     if folds.y_validation.nunique() == 2:
         prior_shift = calibrated_prior_shift(
             folds.y_validation, validation_scores, test_scores, folds.y_test
+        )
+        adaptation = threshold_adaptation(
+            folds.y_validation, validation_scores, test_scores, folds.y_test, evaluation
         )
     drift = drift_report(
         folds.X_validation.assign(**{SCORE_COLUMN: validation_scores}),
@@ -375,6 +387,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
             split, folds.y_test, test_scores, choice.threshold, config
         ),
         prior_shift=prior_shift,
+        threshold_adaptation=adaptation,
     )
 
 
@@ -457,6 +470,9 @@ def save_artifacts(
         result.test_scores.to_csv(paths["test_scores"])
     result.segments.to_csv(paths["segments"], index=False)
     result.drift.to_csv(paths["drift"])
+    if result.threshold_adaptation is not None:
+        paths["threshold_adaptation"] = output_dir / "threshold_adaptation.csv"
+        result.threshold_adaptation.to_csv(paths["threshold_adaptation"])
     if result.intervals is not None:
         paths["intervals"] = output_dir / "test_intervals.csv"
         result.intervals.to_csv(paths["intervals"], index_label="metric")
