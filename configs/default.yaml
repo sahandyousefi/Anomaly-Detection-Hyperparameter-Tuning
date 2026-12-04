@@ -46,7 +46,7 @@ model:
     n_jobs: -1
 
 evaluation:
-  threshold_strategy: cost  # cost | target_recall | amount_cost
+  threshold_strategy: cost  # cost | target_recall | amount_cost | conformal_recall
   cost_false_positive: 1.0
   cost_false_negative: 25.0
   target_recall: 0.90

@@ -101,6 +101,29 @@ def test_backtest_on_synthetic_log(feature_table: pd.DataFrame) -> None:
     assert summary.loc["pr_auc", "min"] <= summary.loc["pr_auc", "mean"]
 
 
+def test_conformal_backtest_reports_the_guarantee(feature_table) -> None:
+    settings = BacktestSettings(n_windows=2, validation_steps=15, test_steps=15)
+    evaluation = EvaluationConfig(
+        threshold_strategy="conformal_recall", target_recall=0.9
+    )
+    results = run_backtest(
+        feature_table,
+        feature_columns(),
+        "isFraud",
+        "logistic_regression",
+        {},
+        evaluation,
+        ResamplingConfig(method="none"),
+        settings,
+    )
+    for row in results.itertuples():
+        n = row.validation_positives
+        k = int(np.floor(0.1 * (n + 1) + 1e-9))
+        assert row.expected_recall == pytest.approx(1 - k / (n + 1) if k else 1.0)
+        assert row.recall_q05 <= row.expected_recall
+        assert 0 <= row.recall <= 1
+
+
 def test_window_without_validation_fraud_is_skipped(
     feature_table: pd.DataFrame,
 ) -> None:

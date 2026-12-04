@@ -159,6 +159,15 @@ normalised by the cheaper trivial policy, $\min(c_{FN} P, c_{FP} N)$, so that a 
 - `cost`: $t^\ast = \arg\min_t C_{val}(t)$ over all distinct validation scores and $t = \infty$, keeping the highest threshold among ties;
 - `target_recall`: the highest threshold with validation recall at least $r^\ast$, which is the one with the fewest false positives that meets the requirement;
 - `amount_cost`: $t^\ast = \arg\min_t C_{a,val}(t)$, with the amount-weighted cost defined below.
+- `conformal_recall`: the class-conditional split-conformal threshold described next.
+
+**Recall guarantee.** Let $s_{(1)} \le \dots \le s_{(n)}$ be the scores of the $n$ validation frauds and $\alpha = 1 - r^\ast$. The `conformal_recall` rule sets $t^\ast = s_{(k)}$ with $k = \lfloor \alpha (n + 1) \rfloor$, and $t^\ast = -\infty$ when $k = 0$ (Vovk et al., 2005; Angelopoulos and Bates, 2023). If the score of a test fraud is exchangeable with the validation fraud scores, its rank among the $n + 1$ values is uniform, which gives
+
+$$
+E\big[\mathrm{recall}_{test}\big] = P\big(s(X) \ge t^\ast \mid Y = 1\big) \ge 1 - \frac{k}{n + 1} \ge 1 - \alpha,
+$$
+
+with equality in the middle for continuous scores. The `target_recall` rule takes $s_{(j)}$ with $j = \lfloor \alpha n \rfloor + 1$; its expected test recall $1 - j/(n + 1)$ can fall below $r^\ast$ (for $n = 20$ and $r^\ast = 0.9$ it is $0.857$), because the validation frauds that set the threshold are also the ones that meet it. The guarantee is marginal over the validation draw: given the validation scores, the recall on a large test period follows $\mathrm{Beta}(n + 1 - k, k)$, whose 5% quantile the backtest reports as `recall_q05` next to the realised recall of each window. With few validation frauds the conformal threshold is low and raises many alerts, and with $n < 1/\alpha - 1$ it flags every transaction. Exchangeability fails under drift between validation and test periods, so the realised recall per backtest window is the empirical check of the assumption.
 
 The unit-cost objective charges every missed fraud the same. In the amount-weighted alternative a missed fraud costs its amount $a_i$ and every alert, fraudulent or legitimate, costs a fixed review cost $c_R$:
 
@@ -257,6 +266,8 @@ Results to be filled from a full PaySim run. Numbers produced with `--synthetic-
 
 ## References
 
+Angelopoulos, A. N., and Bates, S. (2023). Conformal prediction: A gentle introduction. *Foundations and Trends in Machine Learning*, 16(4), 494-591.
+
 Akiba, T., Sano, S., Yanase, T., Ohta, T., and Koyama, M. (2019). Optuna: A next-generation hyperparameter optimization framework. *Proceedings of the 25th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 2623-2631.
 
 Bergstra, J., Bardenet, R., Bengio, Y., and Kegl, B. (2011). Algorithms for hyper-parameter optimization. *Advances in Neural Information Processing Systems 24*.
@@ -322,6 +333,8 @@ Siddiqi, N. (2006). *Credit Risk Scorecards: Developing and Implementing Intelli
 Tashman, L. J. (2000). Out-of-sample tests of forecasting accuracy: An analysis and review. *International Journal of Forecasting*, 16(4), 437-450.
 
 Varma, S., and Simon, R. (2006). Bias in error estimation when using cross-validation for model selection. *BMC Bioinformatics*, 7, 91.
+
+Vovk, V., Gammerman, A., and Shafer, G. (2005). *Algorithmic Learning in a Random World*. Springer.
 
 Zadrozny, B., and Elkan, C. (2002). Transforming classifier scores into accurate multiclass probability estimates. *Proceedings of the 8th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 694-699.
 

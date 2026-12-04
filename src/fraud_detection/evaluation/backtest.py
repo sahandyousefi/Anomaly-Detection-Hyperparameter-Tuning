@@ -48,7 +48,11 @@ from fraud_detection.data.split import (
     split_by_boundaries,
 )
 from fraud_detection.evaluation.metrics import pr_auc
-from fraud_detection.evaluation.thresholds import evaluate_threshold, select_threshold
+from fraud_detection.evaluation.thresholds import (
+    conformal_recall_guarantee,
+    evaluate_threshold,
+    select_threshold,
+)
 from fraud_detection.models.base import fit_model
 
 SUMMARY_METRICS: tuple[str, ...] = (
@@ -182,7 +186,9 @@ def _evaluate_window(
     y_test = folds.y_test.to_numpy()
     scores = model.predict_scores(folds.X_test)
     report = evaluate_threshold(y_test, scores, choice, evaluation)
-    return {
+    validation_positives = int(folds.y_validation.sum())
+    row = {
+        "validation_positives": validation_positives,
         "threshold": choice.threshold,
         "pr_auc": pr_auc(y_test, scores) if 0 < y_test.sum() < len(y_test) else np.nan,
         "recall": report["recall"],
@@ -190,6 +196,13 @@ def _evaluate_window(
         "normalized_cost": report["normalized_cost"],
         "flagged": report["tp"] + report["fp"],
     }
+    if evaluation.threshold_strategy == "conformal_recall":
+        guarantee = conformal_recall_guarantee(
+            validation_positives, evaluation.target_recall
+        )
+        row["expected_recall"] = guarantee.expected_recall
+        row["recall_q05"] = guarantee.recall_quantile
+    return row
 
 
 def run_backtest(
@@ -231,9 +244,14 @@ def run_backtest(
     -------
     pandas.DataFrame
         One row per window, indexed by window number, with the step ranges,
-        test size and fraud count, the threshold chosen on validation, test
-        PR-AUC, recall, precision, normalised cost, number of alerts, and
-        ``status`` (``evaluated`` or the reason the window was skipped).
+        test size and fraud count, the number of validation frauds, the
+        threshold chosen on validation, test PR-AUC, recall, precision,
+        normalised cost, number of alerts, and ``status`` (``evaluated`` or
+        the reason the window was skipped). With the ``conformal_recall``
+        strategy, ``expected_recall`` and ``recall_q05`` give the guarantee of
+        the window's threshold (see
+        :func:`~fraud_detection.evaluation.thresholds.conformal_recall_guarantee`),
+        against which the realised ``recall`` can be read.
     """
     steps = table[time_column]
     windows = rolling_origin_boundaries(int(steps.min()), int(steps.max()), settings)

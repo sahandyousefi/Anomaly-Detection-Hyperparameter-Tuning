@@ -4,7 +4,7 @@ The threshold is a model parameter like any other and is chosen on the
 validation fold only. The test fold is then scored once at the chosen value,
 so the reported cost and recall are not optimistically biased by the choice.
 
-Three strategies are supported.
+Four strategies are supported.
 
 ``cost``
     Minimize the validation misclassification cost
@@ -36,18 +36,59 @@ Three strategies are supported.
     catch the large frauds, at the price of missing more small ones. The
     transaction amounts must be passed alongside the scores.
 
-Both strategies assume that the score distribution and the prevalence on the
+``conformal_recall``
+    Class-conditional split-conformal threshold (Vovk et al., 2005;
+    Angelopoulos and Bates, 2023). With :math:`n` validation frauds, sorted
+    scores :math:`s_{(1)} \le \dots \le s_{(n)}`, and
+    :math:`\alpha = 1 - r^\ast`, the threshold is
+
+    .. math::
+
+        t^\ast = s_{(k)}, \qquad k = \lfloor \alpha (n + 1) \rfloor,
+
+    and :math:`t^\ast = -\infty` (flag everything) when :math:`k = 0`. If the
+    score of a test fraud is exchangeable with the validation fraud scores,
+    its rank among the :math:`n + 1` scores is uniform, so
+
+    .. math::
+
+        P\big(s(X) \ge t^\ast \mid Y = 1\big) \ge 1 - \frac{k}{n + 1}
+        \ge 1 - \alpha,
+
+    with equality in the middle for continuous scores. The left side is the
+    expected test recall. ``target_recall`` takes the order statistic
+    :math:`s_{(j)}` with :math:`j = \lfloor \alpha n \rfloor + 1`, whose
+    expected test recall :math:`1 - j / (n + 1)` can fall below the target
+    (0.857 for :math:`n = 20`, :math:`\alpha = 0.1`); the conformal rank is
+    the largest that meets it, so it raises the fewest alerts with the
+    guarantee. The guarantee is marginal over the validation draw.
+    Given the validation scores, the recall on a large test period is
+    distributed as :math:`\mathrm{Beta}(n + 1 - k, k)`, which
+    :func:`conformal_recall_guarantee` reports as a lower quantile.
+
+Every strategy assumes that the score distribution and the prevalence on the
 test period resemble those on the validation period. Drift between the two
-periods shifts the realized recall and cost away from their validation values.
+periods shifts the realized recall and cost away from their validation values,
+and it breaks the exchangeability on which the conformal guarantee rests.
+
+References
+----------
+Angelopoulos, A. N., and Bates, S. (2023). Conformal prediction: a gentle
+introduction. *Foundations and Trends in Machine Learning*, 16(4), 494-591.
+
+Vovk, V., Gammerman, A., and Shafer, G. (2005). *Algorithmic Learning in a
+Random World*. Springer.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike
+from scipy.stats import beta
 
 from fraud_detection.config import EvaluationConfig
 from fraud_detection.evaluation.metrics import (
@@ -181,6 +222,118 @@ def target_recall_threshold(
     return _choice_from_row(curve.iloc[first], "target_recall")
 
 
+@dataclass(frozen=True)
+class ConformalRecall:
+    r"""Recall guarantee of the split-conformal threshold.
+
+    Attributes
+    ----------
+    n_positives
+        Number of validation frauds :math:`n`.
+    rank
+        Order statistic :math:`k` used as the threshold; zero flags all rows.
+    expected_recall
+        :math:`1 - k / (n + 1)`, the expected test recall under
+        exchangeability with continuous scores.
+    recall_quantile
+        Lower ``level`` quantile of the recall on a large test period, given
+        the validation draw.
+    level
+        Probability level of ``recall_quantile``.
+    """
+
+    n_positives: int
+    rank: int
+    expected_recall: float
+    recall_quantile: float
+    level: float
+
+
+def conformal_rank(n_positives: int, target_recall: float) -> int:
+    r"""Order statistic :math:`\lfloor (1 - r^\ast)(n + 1) \rfloor`."""
+    if not 0 < target_recall <= 1:
+        raise ValueError("target_recall must be in (0, 1].")
+    if n_positives < 0:
+        raise ValueError("n_positives must be non-negative.")
+    # The tolerance keeps e.g. 0.1 * 20 from flooring to 1
+    return min(math.floor((1 - target_recall) * (n_positives + 1) + 1e-9), n_positives)
+
+
+def conformal_recall_guarantee(
+    n_positives: int, target_recall: float, level: float = 0.05
+) -> ConformalRecall:
+    r"""Expected recall and recall quantile of the split-conformal threshold.
+
+    Parameters
+    ----------
+    n_positives
+        Number of validation frauds.
+    target_recall
+        Target :math:`r^\ast = 1 - \alpha`.
+    level
+        Probability of the lower quantile, e.g. 0.05 for the recall reached
+        with probability 0.95 over the validation draw.
+
+    Returns
+    -------
+    ConformalRecall
+        Rank, expected recall, and recall quantile.
+    """
+    if not 0 < level < 1:
+        raise ValueError("level must be in (0, 1).")
+    k = conformal_rank(n_positives, target_recall)
+    if k == 0:
+        return ConformalRecall(n_positives, 0, 1.0, 1.0, level)
+    return ConformalRecall(
+        n_positives=n_positives,
+        rank=k,
+        expected_recall=1 - k / (n_positives + 1),
+        recall_quantile=float(beta.ppf(level, n_positives + 1 - k, k)),
+        level=level,
+    )
+
+
+def conformal_recall_threshold(
+    y_true: ArrayLike,
+    y_score: ArrayLike,
+    target_recall: float,
+    cost_fp: float = 1.0,
+    cost_fn: float = 1.0,
+) -> ThresholdChoice:
+    r"""Split-conformal threshold on the validation fraud scores.
+
+    Parameters
+    ----------
+    y_true
+        Binary validation labels with at least one fraud.
+    y_score
+        Validation scores, higher meaning more likely fraud.
+    target_recall
+        Target :math:`r^\ast`; the expected test recall is at least this
+        value under exchangeability.
+    cost_fp, cost_fn
+        Unit costs, used only to report the cost of the chosen threshold.
+
+    Returns
+    -------
+    ThresholdChoice
+        The threshold :math:`s_{(k)}` and its validation operating point;
+        ``-inf`` when :math:`k = 0`.
+    """
+    y = np.asarray(y_true)
+    s = np.asarray(y_score, dtype="float64")
+    fraud_scores = np.sort(s[y == 1])
+    if fraud_scores.size == 0:
+        raise ValueError("The conformal threshold needs at least one fraud.")
+    k = conformal_rank(fraud_scores.size, target_recall)
+    curve = cost_curve(y, s, cost_fp, cost_fn)
+    if k == 0:
+        choice = _choice_from_row(curve.iloc[-1], "conformal_recall")
+        return replace(choice, threshold=-np.inf)
+    row = int(np.flatnonzero(curve["threshold"].to_numpy() == fraud_scores[k - 1])[0])
+    return _choice_from_row(curve.iloc[row], "conformal_recall")
+
+
 def select_threshold(
     y_true: ArrayLike,
     y_score: ArrayLike,
@@ -213,6 +366,10 @@ def select_threshold(
             raise ValueError("The amount_cost strategy needs transaction amounts.")
         return amount_cost_optimal_threshold(
             y_true, y_score, amounts, config.review_cost
+        )
+    if config.threshold_strategy == "conformal_recall":
+        return conformal_recall_threshold(
+            y_true, y_score, config.target_recall, c_fp, c_fn
         )
     return target_recall_threshold(y_true, y_score, config.target_recall, c_fp, c_fn)
 

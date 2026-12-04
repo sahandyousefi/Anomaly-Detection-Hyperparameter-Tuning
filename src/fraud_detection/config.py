@@ -11,7 +11,7 @@ from typing import Any, Literal, get_args
 import yaml
 
 ResamplingMethod = Literal["none", "undersample", "smote", "class_weight"]
-ThresholdStrategy = Literal["cost", "target_recall", "amount_cost"]
+ThresholdStrategy = Literal["cost", "target_recall", "amount_cost", "conformal_recall"]
 
 
 class ConfigError(ValueError):
@@ -122,7 +122,10 @@ class EvaluationConfig:
     ``cost_false_negative * FN + cost_false_positive * FP`` on validation;
     with ``"target_recall"`` it is the highest threshold whose validation
     recall reaches ``target_recall``; with ``"amount_cost"`` it minimises the
-    missed fraud amount plus ``review_cost`` per alert. ``bootstrap_resamples``
+    missed fraud amount plus ``review_cost`` per alert; with
+    ``"conformal_recall"`` it is the split-conformal order statistic of the
+    validation fraud scores whose expected test recall is at least
+    ``target_recall`` under exchangeability. ``bootstrap_resamples``
     block bootstrap replicates (resampling whole steps) give intervals at
     ``confidence_level`` in the model comparison; zero disables them.
     ``review_capacity``, when set, is the number of alerts that can be reviewed
