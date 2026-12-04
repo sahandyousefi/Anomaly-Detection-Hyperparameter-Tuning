@@ -12,7 +12,7 @@ The structure follows Mitchell et al. (2019). Definitions of the metrics and of 
 | Output | Score $s(x) \in [0, 1]$, binary alert $\mathbf{1}\{s(x) \ge t^\ast\}$, and up to $k$ reason codes per alert |
 | Decision threshold | Chosen on the validation period by minimising $c_{FN} FN + c_{FP} FP$, with $c_{FP} = 1$, $c_{FN} = 25$ by default |
 | Training procedure | Point-in-time features on the full log, chronological 70/15/15 split on `step`, rebalancing of the training fold only, early stopping on validation PR-AUC, optional Optuna search on the training and validation periods |
-| Artifact | `model.pkl`, `feature_schema.json` (versioned by content digest), `manifest.json` (model digest, threshold, provenance) |
+| Artifact | `model.pkl`, `feature_schema.json` (versioned by content digest), `manifest.json` (model digest, threshold, provenance), optional `account_state.pkl` (point-in-time account state after the training log, written by `train --account-state`, digest in the manifest) |
 | License | MIT |
 
 The score is a probability only after calibration. With the default undersampling of the training fold, raw scores overstate the fraud probability by roughly the effective positive weight of the sampler; the prior-shift correction or a Platt calibrator fitted on validation restores the base rate.

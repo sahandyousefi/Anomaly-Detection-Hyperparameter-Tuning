@@ -68,7 +68,7 @@ Arrows show data dependencies, and edge labels name the period or file that is p
 | Evaluation | `evaluation.metrics`, `evaluation.calibration` | Test scores, $t^\ast$ | PR-AUC, ROC-AUC, cost, confusion counts, Brier score |
 | Comparison | `evaluation.model_comparison`, `evaluate` | Candidate families | Table sorted by validation PR-AUC |
 | Explanation | `explain.*` | Fitted model, feature rows | SHAP values, reason codes, importance and stability reports |
-| Packaging | `serving.artifact` | Model, features, $t^\ast$ | `model.pkl`, `feature_schema.json`, `manifest.json` |
+| Packaging | `serving.artifact` | Model, features, $t^\ast$, account state | `model.pkl`, `feature_schema.json`, `manifest.json`, optional `account_state.pkl` |
 | Tracking | `tracking.mlflow_run`, `tracking.pyfunc_model` | Run outputs | MLflow parameters, metrics, artifacts, pyfunc model |
 | Online scoring | `serving.api`, `serving.schemas` | JSON transactions with history | Score, alert, reason codes |
 | Offline scoring | `serving.batch` | CSV window and earlier history | Scored CSV and labelled-batch metrics |

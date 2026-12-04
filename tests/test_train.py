@@ -153,6 +153,16 @@ def test_cli_train_with_synthetic_rows(config_path: Path, tmp_path: Path) -> Non
     assert (out / "model.pkl").stat().st_size > 0
 
 
+def test_cli_train_stores_account_state(config_path: Path, tmp_path: Path) -> None:
+    out = tmp_path / "cli_state"
+    args = ["train", "--config", str(config_path), "--output", str(out)]
+    assert cli.main([*args, "--synthetic-rows", "20000", "--account-state"]) == 0
+    artifact = load_artifact(out / "artifact")
+    assert artifact.state is not None
+    assert artifact.state.n_accounts > 0
+    assert artifact.state.config == artifact.schema.feature_config
+
+
 def test_cli_requires_command() -> None:
     with pytest.raises(SystemExit):
         cli.main([])

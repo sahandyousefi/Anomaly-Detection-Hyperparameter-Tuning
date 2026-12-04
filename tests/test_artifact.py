@@ -10,10 +10,12 @@ import pytest
 from fraud_detection.config import FeaturesConfig
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.features.build import build_features, feature_columns
+from fraud_detection.features.state import AccountStateStore
 from fraud_detection.serving.artifact import (
     MANIFEST_FILE,
     MODEL_FILE,
     SCHEMA_FILE,
+    STATE_FILE,
     ArtifactError,
     FeatureSchema,
     FeatureSpec,
@@ -170,3 +172,42 @@ def test_unsupported_format_rejected(artifact: ModelArtifact, tmp_path: Path) ->
 def test_missing_raw_columns_reported(artifact: ModelArtifact, transactions) -> None:
     with pytest.raises(SchemaMismatchError, match="nameDest"):
         artifact.build_features(transactions.drop(columns="nameDest"))
+
+
+def test_artifact_without_state_has_no_state_file(artifact, tmp_path: Path) -> None:
+    save_artifact(artifact, tmp_path)
+    assert not (tmp_path / STATE_FILE).exists()
+    assert "state" not in json.loads((tmp_path / MANIFEST_FILE).read_text())
+    assert load_artifact(tmp_path).state is None
+
+
+def test_state_round_trip(artifact, schema, transactions, tmp_path: Path) -> None:
+    state = AccountStateStore.from_log(transactions, schema.feature_config)
+    save_artifact(replace(artifact, state=state), tmp_path)
+    recorded = json.loads((tmp_path / MANIFEST_FILE).read_text())["state"]
+    assert recorded["open_step"] == int(transactions["step"].max())
+    assert recorded["accounts"] == state.n_accounts
+    loaded = load_artifact(tmp_path).state
+    assert loaded is not None
+    nxt = transactions[transactions["step"] == transactions["step"].max()].assign(
+        step=int(transactions["step"].max()) + 1
+    )
+    pd.testing.assert_frame_equal(loaded.features(nxt), state.features(nxt))
+
+
+def test_tampered_state_rejected(artifact, schema, transactions, tmp_path) -> None:
+    state = AccountStateStore.from_log(transactions, schema.feature_config)
+    save_artifact(replace(artifact, state=state), tmp_path)
+    with (tmp_path / STATE_FILE).open("ab") as fh:
+        fh.write(b"x")
+    with pytest.raises(ArtifactError, match="does not match"):
+        load_artifact(tmp_path)
+
+
+def test_state_with_other_feature_settings_rejected(
+    artifact, transactions, tmp_path
+) -> None:
+    other = FeaturesConfig(network_features=True, history_length=2)
+    state = AccountStateStore.from_log(transactions, other)
+    with pytest.raises(ArtifactError, match="other feature settings"):
+        save_artifact(replace(artifact, state=state), tmp_path)

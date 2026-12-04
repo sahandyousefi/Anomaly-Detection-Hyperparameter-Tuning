@@ -29,9 +29,12 @@ rows from a step earlier than the open one are rejected.
 
 from __future__ import annotations
 
+import hashlib
+import pickle
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -68,6 +71,9 @@ class AccountInflows:
     count: int = 0
     transfers: int = 0
     senders: set[str] = field(default_factory=set)
+
+
+STATE_FORMAT_VERSION = 1
 
 
 class StepOrderError(ValueError):
@@ -107,6 +113,31 @@ class AccountStateStore:
         }
         self.open_step: int | None = None
         self._pending: list[pd.DataFrame] = []
+
+    @classmethod
+    def from_log(
+        cls,
+        log: pd.DataFrame,
+        config: FeaturesConfig | None = None,
+        time_column: str = "step",
+    ) -> AccountStateStore:
+        """State after replaying a chronological log, e.g. the training data.
+
+        The last step of the log stays open, so transactions that arrive
+        later in the same step are still excluded from each other's features.
+        """
+        store = cls(config, time_column)
+        store.update(log)
+        return store
+
+    def summary(self) -> dict[str, int | None]:
+        """Format version, open step, and size of the state."""
+        return {
+            "format_version": STATE_FORMAT_VERSION,
+            "open_step": self.open_step,
+            "accounts": self.n_accounts,
+            "pending_rows": sum(len(rows) for rows in self._pending),
+        }
 
     @property
     def n_accounts(self) -> int:
@@ -188,9 +219,9 @@ class AccountStateStore:
         self._pending = []
 
     def _by_step(self, batch: pd.DataFrame) -> Iterator[tuple[int, pd.DataFrame]]:
-        steps = batch[self.time_column].astype("int64")
-        for step in np.unique(steps.to_numpy()):
-            yield int(step), batch[steps.to_numpy() == step]
+        steps = batch[self.time_column].to_numpy(dtype="int64")
+        for step, rows in batch.groupby(steps, sort=True):
+            yield int(step), rows
 
     def _single_step(self, batch: pd.DataFrame) -> int:
         steps = np.unique(batch[self.time_column].to_numpy(dtype="int64"))
@@ -226,15 +257,25 @@ class AccountStateStore:
         self, role: str, keys: np.ndarray, amount: np.ndarray, step: int
     ) -> None:
         table = self.moments[role]
-        for key in np.unique(keys):
-            values = amount[keys == key]
-            state = table.get(key)
+        codes, accounts = pd.factorize(keys)
+        n = len(accounts)
+        first_min = np.full(n, np.inf)
+        np.minimum.at(first_min, codes, amount)
+        states = [table.get(key) for key in accounts]
+        reference = np.array(
+            [s.reference if s else first_min[i] for i, s in enumerate(states)]
+        )
+        shifted = amount - reference[codes]
+        counts = np.bincount(codes, minlength=n)
+        sums = np.bincount(codes, weights=shifted, minlength=n)
+        sq_sums = np.bincount(codes, weights=shifted**2, minlength=n)
+        for i, key in enumerate(accounts):
+            state = states[i]
             if state is None:
-                state = table[key] = AccountMoments(reference=float(values.min()))
-            shifted = values - state.reference
-            state.count += len(values)
-            state.shifted_sum += float(shifted.sum())
-            state.shifted_sq_sum += float((shifted**2).sum())
+                state = table[key] = AccountMoments(reference=float(reference[i]))
+            state.count += int(counts[i])
+            state.shifted_sum += float(sums[i])
+            state.shifted_sq_sum += float(sq_sums[i])
             state.last_step = step
 
     def _commit_inflows(self, rows: pd.DataFrame) -> None:
@@ -339,3 +380,32 @@ class AccountStateStore:
                 )
             )
         return pd.concat(parts, axis=1)
+
+
+def save_state(store: AccountStateStore, path: Path) -> str:
+    """Pickle a state store and return the SHA-256 digest of the file.
+
+    The pickle is only meant to be read back by :func:`load_state` from a
+    trusted location, as for the model file of an artifact.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as fh:
+        pickle.dump((STATE_FORMAT_VERSION, store), fh)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_state(path: Path) -> AccountStateStore:
+    """Read a state store written by :func:`save_state`.
+
+    Raises
+    ------
+    ValueError
+        If the file holds another state format version.
+    """
+    with path.open("rb") as fh:
+        version, store = pickle.load(fh)
+    if version != STATE_FORMAT_VERSION:
+        raise ValueError(
+            f"Unsupported state format {version}; expected {STATE_FORMAT_VERSION}."
+        )
+    return store

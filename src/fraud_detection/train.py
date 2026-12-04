@@ -83,6 +83,7 @@ from fraud_detection.evaluation.thresholds import (
 )
 from fraud_detection.evaluation.uncertainty import bootstrap_metrics
 from fraud_detection.features.build import build_features, feature_columns
+from fraud_detection.features.state import AccountStateStore
 from fraud_detection.models.base import FraudModel, fit_model
 from fraud_detection.monitoring.drift import SCORE_COLUMN, drift_report
 from fraud_detection.reproducibility import environment_info, seed_everything
@@ -392,6 +393,7 @@ def save_artifacts(
     output_dir: Path,
     synthetic: bool = False,
     data_sha256: str | None = None,
+    state: AccountStateStore | None = None,
 ) -> dict[str, Path]:
     """Write the model, features, metrics, tables, and figures to disk.
 
@@ -409,6 +411,9 @@ def save_artifacts(
     data_sha256
         Digest of the raw data file, see
         :func:`fraud_detection.data.versioning.data_fingerprint`.
+    state
+        Account state after the full log, stored with the scoring artifact
+        so that the service needs no history in its requests.
 
     Returns
     -------
@@ -467,6 +472,7 @@ def save_artifacts(
         metadata=artifact_metadata(
             config.model.name, config.seed, synthetic, data_sha256
         ),
+        state=state,
     )
     save_artifact(artifact, paths["artifact"])
     return paths
@@ -501,6 +507,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         " that replaces the model section of the config.",
     )
     parser.add_argument(
+        "--account-state",
+        action="store_true",
+        help="Replay the full log into an account-state snapshot and store it"
+        " with the scoring artifact.",
+    )
+    parser.add_argument(
         "--track",
         action="store_true",
         help="Log the run to MLflow, regardless of tracking.enabled.",
@@ -520,7 +532,10 @@ def run_from_args(args: argparse.Namespace) -> int:
     output = args.output or config.paths.artifacts
     synthetic = args.synthetic_rows is not None
     digest = None if synthetic else data_fingerprint(config.paths.raw_data)
-    paths = save_artifacts(result, config, output, synthetic, digest)
+    state = None
+    if args.account_state:
+        state = AccountStateStore.from_log(df, config.features, config.data.time_column)
+    paths = save_artifacts(result, config, output, synthetic, digest, state)
     test = result.test
     logger.info(
         "Test PR-AUC %.4f, recall %.3f, precision %.3f at threshold %.4g",

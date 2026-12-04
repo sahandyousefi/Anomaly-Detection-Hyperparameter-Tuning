@@ -118,7 +118,7 @@ Phases 0 to 9 deliver a single scored threshold evaluated with uncertainty. A re
 
 Two gaps remain between the offline protocol and operation. The scoring service rebuilds point-in-time features from a batch of raw transactions, so a single incoming transaction cannot be scored without its account history, and nothing tests that online and offline features agree. The decision threshold is fixed on validation, although the fraud rate and the score distribution of later periods move, and labels arrive late. This phase adds an incremental feature state, decision rules with stated guarantees or explicit adaptation, and monitoring that detects when the conditions of the threshold choice no longer hold.
 
-- [ ] Scoring service backed by the account-state store, so a request carries only the incoming transactions; the state snapshot is versioned with the artifact
+- [ ] Account-state scoring, part 2: scoring service backed by the account-state store, so a request carries only the incoming transactions, with the state advanced by scored transactions under a lock
 - [ ] Class-conditional split-conformal threshold: the threshold is an order statistic of the validation fraud scores, so that expected recall on an exchangeable test period is at least $1 - \alpha$ (Vovk et al., 2005; Angelopoulos and Bates, 2023), with realised recall reported per backtest window
 - [ ] Threshold adaptation under estimated prior shift: posteriors adjusted to the EM estimate of the new period, the cost-optimal threshold re-derived from them, and test cost compared with the fixed validation threshold
 - [ ] Sequential change detection (Page-Hinkley test, Page, 1954) on the per-step alert rate and mean score, added to the drift command and evaluated on synthetic logs with an injected shift
@@ -216,3 +216,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-03: Champion-challenger comparison of two training runs on the same test fold: McNemar test on the alert decisions and paired block bootstrap of the PR-AUC difference
 - [x] 2026-12-03: Property-based tests (Hypothesis) for point-in-time features: changing or reordering later rows never changes the features of earlier rows
 - [x] 2026-12-04: Incremental account-state store that updates the point-in-time features one step at a time, with a property test that streaming and batch features agree on the same log
+- [x] 2026-12-04: Account-state scoring, part 1: state snapshot versioned with the scoring artifact: `train --account-state` replays the full log, and the manifest records the digest, open step, and number of accounts, checked at load time

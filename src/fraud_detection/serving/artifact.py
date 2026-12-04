@@ -7,7 +7,11 @@ An artifact directory holds everything a scoring process needs:
   feature switches and time column they were built with, and the raw
   transaction columns required to rebuild them;
 * ``manifest.json``: format version, schema version, SHA-256 digest of the
-  pickled model, decision threshold, and provenance of the training run.
+  pickled model, decision threshold, and provenance of the training run;
+* ``account_state.pkl`` (optional): the account state of
+  :mod:`fraud_detection.features.state` after the training log, so that a
+  scoring process can build point-in-time features from incoming
+  transactions alone. The manifest records its digest, open step, and size.
 
 The schema version is a digest of the schema content, so any change to the
 feature list, order, value kinds, or feature switches yields a new version.
@@ -40,6 +44,11 @@ from fraud_detection.config import FeaturesConfig
 from fraud_detection.data.schema import BALANCE_COLUMNS
 from fraud_detection.evaluation.thresholds import apply_threshold
 from fraud_detection.features.build import build_features
+from fraud_detection.features.state import (
+    AccountStateStore,
+    load_state,
+    save_state,
+)
 from fraud_detection.models.base import FraudModel
 
 FORMAT_VERSION = 1
@@ -48,6 +57,7 @@ SCHEMA_VERSION_LENGTH = 16
 MODEL_FILE = "model.pkl"
 SCHEMA_FILE = "feature_schema.json"
 MANIFEST_FILE = "manifest.json"
+STATE_FILE = "account_state.pkl"
 
 KIND_INTEGER = "integer"
 KIND_FLOAT = "float"
@@ -226,12 +236,17 @@ class ModelArtifact:
     metadata
         Provenance of the training run (model name, package version, seed,
         data digest, whether the data were synthetic).
+    state
+        Account state after the training log, or ``None`` for an artifact
+        that needs the account history in every request. It is updated in
+        place when a service absorbs scored transactions.
     """
 
     model: FraudModel
     schema: FeatureSchema
     threshold: float
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    state: AccountStateStore | None = None
 
     def build_features(self, transactions: pd.DataFrame) -> pd.DataFrame:
         """Engineer and validate model inputs from raw transactions.
@@ -296,6 +311,10 @@ def save_artifact(artifact: ModelArtifact, directory: Path) -> Path:
         "threshold": _json_threshold(artifact.threshold),
         "metadata": dict(artifact.metadata),
     }
+    if artifact.state is not None:
+        _check_state(artifact.state, artifact.schema)
+        digest = save_state(artifact.state, directory / STATE_FILE)
+        manifest["state"] = {"sha256": digest, **artifact.state.summary()}
     manifest_path = directory / MANIFEST_FILE
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest_path
@@ -343,7 +362,32 @@ def load_artifact(directory: Path) -> ModelArtifact:
         schema=schema,
         threshold=math.inf if threshold is None else float(threshold),
         metadata=manifest.get("metadata", {}),
+        state=_load_checked_state(directory, manifest, schema),
     )
+
+
+def _check_state(state: AccountStateStore, schema: FeatureSchema) -> None:
+    if state.config != schema.feature_config or state.time_column != schema.time_column:
+        raise ArtifactError(
+            "The account state was built with other feature settings than the schema."
+        )
+
+
+def _load_checked_state(
+    directory: Path, manifest: Mapping[str, Any], schema: FeatureSchema
+) -> AccountStateStore | None:
+    recorded = manifest.get("state")
+    if recorded is None:
+        return None
+    path = directory / STATE_FILE
+    if not path.is_file() or _sha256(path) != recorded["sha256"]:
+        raise ArtifactError(f"{path} is missing or does not match the manifest.")
+    try:
+        state = load_state(path)
+    except ValueError as exc:
+        raise ArtifactError(str(exc)) from exc
+    _check_state(state, schema)
+    return state
 
 
 def artifact_metadata(
@@ -364,6 +408,7 @@ def artifact_metadata(
 
 __all__ = [
     "FORMAT_VERSION",
+    "STATE_FILE",
     "ArtifactError",
     "FeatureSchema",
     "FeatureSpec",

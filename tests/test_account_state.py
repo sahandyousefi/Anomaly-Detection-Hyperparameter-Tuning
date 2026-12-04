@@ -1,3 +1,4 @@
+import pickle
 from itertools import pairwise
 
 import numpy as np
@@ -9,7 +10,13 @@ from hypothesis import strategies as st
 from fraud_detection.config import FeaturesConfig
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.features.build import build_features, feature_columns
-from fraud_detection.features.state import AccountStateStore, StepOrderError
+from fraud_detection.features.state import (
+    STATE_FORMAT_VERSION,
+    AccountStateStore,
+    StepOrderError,
+    load_state,
+    save_state,
+)
 
 CONFIG = FeaturesConfig(history_length=3, network_features=True)
 FEATURES = feature_columns(CONFIG)
@@ -123,6 +130,32 @@ def test_disabled_groups_are_not_produced(log):
         rtol=1e-7,
         atol=1e-6,
     )
+
+
+def test_from_log_keeps_the_last_step_open(log):
+    store = AccountStateStore.from_log(log, CONFIG)
+    last = int(log["step"].max())
+    summary = store.summary()
+    assert summary["open_step"] == last
+    assert summary["pending_rows"] == int((log["step"] == last).sum())
+    assert summary["format_version"] == STATE_FORMAT_VERSION
+
+
+def test_snapshot_round_trip(log, tmp_path):
+    head, tail = log[log["step"] <= 30], log[log["step"] > 30]
+    store = AccountStateStore.from_log(head, CONFIG)
+    digest = save_state(store, tmp_path / "state.pkl")
+    assert len(digest) == 64
+    restored = load_state(tmp_path / "state.pkl")
+    assert_same_features(restored.process(tail), store.process(tail))
+
+
+def test_snapshot_of_another_format_is_rejected(tmp_path):
+    path = tmp_path / "state.pkl"
+    with path.open("wb") as fh:
+        pickle.dump((STATE_FORMAT_VERSION + 1, AccountStateStore()), fh)
+    with pytest.raises(ValueError, match="Unsupported state format"):
+        load_state(path)
 
 
 money = st.floats(min_value=0, max_value=1e6, allow_nan=False).map(
