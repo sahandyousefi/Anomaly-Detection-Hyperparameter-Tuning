@@ -10,6 +10,7 @@ Usage::
 
     fraud-detection label-delay --config configs/default.yaml
     fraud-detection label-delay --delays 0 24 72 168 --treatment as_legitimate
+    fraud-detection label-delay --delays 0 48 --treatment pu_weighted
 """
 
 from __future__ import annotations
@@ -134,8 +135,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--treatment",
         choices=get_args(DelayTreatment),
         default="drop",
-        help="Drop the unlabelled rows or keep them as legitimate"
-        " (default: %(default)s).",
+        help="Drop the unlabelled rows, keep them as legitimate, or reweight them"
+        " by a positive-unlabelled correction (default: %(default)s).",
     )
     parser.add_argument(
         "--output",

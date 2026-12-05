@@ -7,7 +7,7 @@ label, while the standard protocol assumes every training label is known.
 
 The experiment withholds the labels of the last :math:`d` steps of the
 training period, :math:`[T_{train} - d + 1,\ T_{train}]`, refits the model,
-and measures the change in test PR-AUC relative to :math:`d = 0`. Two
+and measures the change in test PR-AUC relative to :math:`d = 0`. Three
 treatments of the unlabelled rows are compared:
 
 ``drop``
@@ -17,6 +17,21 @@ treatments of the unlabelled rows are compared:
     Every unlabelled row is treated as legitimate, so the frauds among them
     become false negatives in the training data. This is what happens when
     the label column is read before the labels have matured.
+``pu_weighted``
+    Positive-unlabelled correction (Elkan and Noto, 2008). Let :math:`s = 1`
+    mark a fraud whose label has matured. A first model :math:`g(x)` of
+    :math:`P(s = 1 \mid x)` is fitted on the ``as_legitimate`` labels without
+    rebalancing. If matured frauds are a random sample of all frauds, so that
+    :math:`c = P(s = 1 \mid y = 1)` does not depend on :math:`x`, then
+    :math:`P(y = 1 \mid x) = g(x) / c`. The label frequency :math:`c` is
+    estimated by the mean of :math:`g` over the validation frauds (the
+    estimator :math:`e_1` of Elkan and Noto). Each unlabelled row enters the
+    training fold twice, as a fraud with weight
+    :math:`w(x) = \min\{g(x) / c, 1\}` and as legitimate with weight
+    :math:`1 - w(x)`; matured rows keep their label and unit weight. Row
+    weights do not survive undersampling or SMOTE, so this arm replaces them
+    by class weighting at the configured ratio, computed on the weighted
+    class totals.
 
 The validation and test periods keep their labels, so the threshold is chosen
 as in the standard protocol and only the training data change. The feature
@@ -34,16 +49,23 @@ from typing import Any, Literal, get_args
 
 import numpy as np
 import pandas as pd
+from numpy.typing import ArrayLike
 
 from fraud_detection.config import EvaluationConfig, ResamplingConfig
-from fraud_detection.data.resample import prepare_modeling_folds
+from fraud_detection.data.resample import (
+    ModelingFolds,
+    ResampledFold,
+    prepare_modeling_folds,
+)
 from fraud_detection.data.split import TimeSplit
 from fraud_detection.evaluation.metrics import pr_auc
 from fraud_detection.evaluation.thresholds import evaluate_threshold, select_threshold
 from fraud_detection.evaluation.uncertainty import paired_pr_auc_difference
 from fraud_detection.models.base import fit_model
 
-DelayTreatment = Literal["drop", "as_legitimate"]
+DelayTreatment = Literal["drop", "as_legitimate", "pu_weighted"]
+
+MIN_LABEL_FREQUENCY = 1e-3
 
 
 def withhold_recent_labels(
@@ -64,8 +86,9 @@ def withhold_recent_labels(
     target
         Binary label column.
     treatment
-        ``drop`` removes the unlabelled rows; ``as_legitimate`` keeps them
-        with label 0.
+        ``drop`` removes the unlabelled rows; ``as_legitimate`` and
+        ``pu_weighted`` keep them with label 0, the starting point of the
+        positive-unlabelled correction.
     time_column
         Integer time index.
 
@@ -78,8 +101,7 @@ def withhold_recent_labels(
         raise ValueError("delay_steps must be non-negative.")
     if treatment not in get_args(DelayTreatment):
         raise ValueError(f"Unknown label-delay treatment: {treatment!r}.")
-    cutoff = int(train[time_column].max()) - delay_steps
-    unlabelled = train[time_column].to_numpy() > cutoff
+    unlabelled = _pending_mask(train, delay_steps, time_column)
     if treatment == "drop":
         return train.loc[~unlabelled].copy()
     delayed = train.copy()
@@ -87,17 +109,156 @@ def withhold_recent_labels(
     return delayed
 
 
-def _fit_and_score(
+def estimate_label_frequency(labelled_positive_scores: ArrayLike) -> float:
+    r"""Estimate :math:`c = P(s = 1 \mid y = 1)` from held-out positives.
+
+    Parameters
+    ----------
+    labelled_positive_scores
+        Scores :math:`g(x)` of the non-traditional classifier on positives
+        that were not used to fit it.
+
+    Returns
+    -------
+    float
+        The mean score (estimator :math:`e_1` of Elkan and Noto, 2008),
+        clipped to ``[MIN_LABEL_FREQUENCY, 1]``.
+    """
+    scores = np.asarray(labelled_positive_scores, dtype="float64")
+    if scores.size == 0:
+        raise ValueError("At least one held-out positive is needed to estimate c.")
+    return float(np.clip(scores.mean(), MIN_LABEL_FREQUENCY, 1.0))
+
+
+def pending_label_weights(scores: ArrayLike, label_frequency: float) -> np.ndarray:
+    r"""Fraud weight :math:`\min\{g(x) / c, 1\}` of rows with pending labels.
+
+    Parameters
+    ----------
+    scores
+        :math:`g(x)`, the estimate of :math:`P(s = 1 \mid x)`.
+    label_frequency
+        :math:`c` in ``(0, 1]``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Estimated :math:`P(y = 1 \mid x)` in ``[0, 1]``.
+    """
+    if not 0 < label_frequency <= 1:
+        raise ValueError("label_frequency must be in (0, 1].")
+    g = np.asarray(scores, dtype="float64")
+    return np.clip(g / label_frequency, 0.0, 1.0)
+
+
+def _pending_mask(
+    train: pd.DataFrame, delay_steps: int, time_column: str
+) -> np.ndarray:
+    cutoff = int(train[time_column].max()) - delay_steps
+    return train[time_column].to_numpy() > cutoff
+
+
+def pu_weighted_folds(
     split: TimeSplit,
+    delay_steps: int,
     features: Sequence[str],
     target: str,
     model_name: str,
     params: Mapping[str, Any],
-    evaluation: EvaluationConfig,
     resampling: ResamplingConfig,
+    time_column: str = "step",
+    seed: int = 0,
+) -> tuple[ModelingFolds, float]:
+    """Modelling folds with the positive-unlabelled correction applied.
+
+    Parameters
+    ----------
+    split
+        Chronological split with matured labels throughout.
+    delay_steps
+        Number of most recent training steps whose labels are pending.
+    features, target
+        Model input columns and label column.
+    model_name, params
+        Model family and hyperparameters, used for :math:`g` and the final
+        model alike.
+    resampling
+        Rebalancing of the final model; undersampling and SMOTE are replaced
+        by class weighting at the same ratio.
+    time_column
+        Integer time index.
+    seed
+        Random state of the first model.
+
+    Returns
+    -------
+    tuple of ModelingFolds and float
+        The folds, whose training part holds the weighted duplicates, and
+        the estimated label frequency :math:`c`.
+    """
+    columns = list(features)
+    pending = _pending_mask(split.train, delay_steps, time_column)
+    X = split.train[columns]
+    observed = split.train[target].where(~pending, 0).astype("int64")
+    validation_X = split.validation[columns]
+    validation_y = split.validation[target]
+    first = fit_model(
+        model_name,
+        ResampledFold(X=X, y=observed),
+        validation_X,
+        validation_y,
+        params,
+        seed=seed,
+    )
+    held_out = np.asarray(first.predict_scores(validation_X), dtype="float64")
+    c = estimate_label_frequency(held_out[validation_y.to_numpy() == 1])
+    w = pending_label_weights(first.predict_scores(X.loc[pending]), c)
+
+    n_pending = int(pending.sum())
+    train_X = pd.concat([X.loc[~pending], X.loc[pending], X.loc[pending]])
+    train_y = pd.Series(
+        np.r_[
+            split.train[target].to_numpy()[~pending],
+            np.ones(n_pending, dtype="int64"),
+            np.zeros(n_pending, dtype="int64"),
+        ],
+        name=target,
+    )
+    row_weight = np.r_[np.ones(int((~pending).sum())), w, 1.0 - w]
+    labels = train_y.to_numpy()
+    positive = float(row_weight[labels == 1].sum())
+    negative = float(row_weight[labels == 0].sum())
+    if positive <= 0 or negative <= 0:
+        raise ValueError("The weighted training fold must contain both classes.")
+    scale = (
+        1.0
+        if resampling.method == "none"
+        else resampling.sampling_strategy * negative / positive
+    )
+    train = ResampledFold(
+        X=train_X.reset_index(drop=True),
+        y=train_y,
+        scale_pos_weight=scale,
+        row_weight=row_weight,
+    )
+    folds = ModelingFolds(
+        train=train,
+        X_validation=validation_X,
+        y_validation=validation_y,
+        X_test=split.test[columns],
+        y_test=split.test[target],
+    )
+    return folds, c
+
+
+def _fit_and_score(
+    folds: ModelingFolds,
+    validation_amounts: pd.Series,
+    model_name: str,
+    params: Mapping[str, Any],
+    evaluation: EvaluationConfig,
     seed: int,
 ) -> tuple[dict[str, float], np.ndarray]:
-    folds = prepare_modeling_folds(split, features, target, resampling, seed)
     model = fit_model(
         model_name,
         folds.train,
@@ -110,7 +271,7 @@ def _fit_and_score(
         folds.y_validation,
         model.predict_scores(folds.X_validation),
         evaluation,
-        split.validation["amount"],
+        validation_amounts,
     )
     scores = np.asarray(model.predict_scores(folds.X_test), dtype="float64")
     report = evaluate_threshold(folds.y_test, scores, choice, evaluation)
@@ -166,7 +327,9 @@ def label_delay_experiment(
         One row per delay, indexed by ``delay_steps``, with the number of
         training rows and frauds used, the number of frauds hidden by the
         delay, test PR-AUC and its change from delay zero, and recall,
-        precision, and normalised cost at the validation threshold. With
+        precision, and normalised cost at the validation threshold. The
+        column ``label_frequency`` holds the estimate of :math:`c` for the
+        ``pu_weighted`` treatment and is NaN otherwise. With
         bootstrap resampling enabled, ``delta_lower``, ``delta_upper``, and
         ``share_delayed_better`` (share of replicates in which the delayed
         model has the higher PR-AUC) are added.
@@ -185,15 +348,25 @@ def label_delay_experiment(
             split.train, delay, target, treatment, time_column
         )
         used = int(train[target].sum())
+        label_frequency = float("nan")
+        if treatment == "pu_weighted" and delay > 0:
+            folds, label_frequency = pu_weighted_folds(
+                split,
+                delay,
+                features,
+                target,
+                model_name,
+                params,
+                resampling,
+                time_column,
+                seed,
+            )
+        else:
+            folds = prepare_modeling_folds(
+                replace(split, train=train), features, target, resampling, seed
+            )
         metrics, scores[delay] = _fit_and_score(
-            replace(split, train=train),
-            features,
-            target,
-            model_name,
-            params,
-            evaluation,
-            resampling,
-            seed,
+            folds, split.validation["amount"], model_name, params, evaluation, seed
         )
         rows.append(
             {
@@ -202,6 +375,7 @@ def label_delay_experiment(
                 "train_rows": len(train),
                 "train_frauds": used,
                 "hidden_frauds": total_frauds - used,
+                "label_frequency": label_frequency,
                 **metrics,
             }
         )
@@ -253,6 +427,9 @@ def _add_intervals(
 
 __all__ = [
     "DelayTreatment",
+    "estimate_label_frequency",
     "label_delay_experiment",
+    "pending_label_weights",
+    "pu_weighted_folds",
     "withhold_recent_labels",
 ]

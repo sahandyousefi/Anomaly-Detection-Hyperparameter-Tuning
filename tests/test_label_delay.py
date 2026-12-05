@@ -11,7 +11,11 @@ from fraud_detection.config import EvaluationConfig, ResamplingConfig, SplitConf
 from fraud_detection.data.split import time_split
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.label_delay import (
+    MIN_LABEL_FREQUENCY,
+    estimate_label_frequency,
     label_delay_experiment,
+    pending_label_weights,
+    pu_weighted_folds,
     withhold_recent_labels,
 )
 from fraud_detection.features.build import build_features, feature_columns
@@ -40,8 +44,13 @@ def test_as_legitimate_relabels_the_recent_steps(train_fold: pd.DataFrame) -> No
     assert train_fold["isFraud"].sum() == 3
 
 
+def test_pu_weighted_starts_from_relabelled_rows(train_fold: pd.DataFrame) -> None:
+    delayed = withhold_recent_labels(train_fold, 2, "isFraud", "pu_weighted")
+    assert delayed["isFraud"].tolist() == [0, 1, 0, 0, 0, 0]
+
+
 def test_zero_delay_changes_nothing(train_fold: pd.DataFrame) -> None:
-    for treatment in ("drop", "as_legitimate"):
+    for treatment in ("drop", "as_legitimate", "pu_weighted"):
         delayed = withhold_recent_labels(train_fold, 0, "isFraud", treatment)
         pd.testing.assert_frame_equal(delayed, train_fold)
 
@@ -53,13 +62,77 @@ def test_invalid_arguments_rejected(train_fold: pd.DataFrame) -> None:
         withhold_recent_labels(train_fold, 1, "isFraud", "impute")
 
 
+def test_label_frequency_is_the_mean_held_out_score() -> None:
+    assert estimate_label_frequency([0.2, 0.4, 0.6]) == pytest.approx(0.4)
+    assert estimate_label_frequency([0.0, 0.0]) == MIN_LABEL_FREQUENCY
+    with pytest.raises(ValueError, match="held-out positive"):
+        estimate_label_frequency([])
+
+
+def test_pending_label_weights_scale_and_clip() -> None:
+    weights = pending_label_weights([0.0, 0.1, 0.3, 0.9], 0.5)
+    np.testing.assert_allclose(weights, [0.0, 0.2, 0.6, 1.0])
+    with pytest.raises(ValueError, match="label_frequency"):
+        pending_label_weights([0.1], 0.0)
+
+
 @pytest.fixture(scope="module")
 def split():
     df = generate_paysim_like(n_rows=8_000, fraud_rate=0.02, n_steps=120, seed=6)
     return time_split(build_features(df), SplitConfig(0.7, 0.15, 0.15))
 
 
-@pytest.mark.parametrize("treatment", ["drop", "as_legitimate"])
+def test_pu_weighted_folds_duplicate_pending_rows(split) -> None:
+    folds, c = pu_weighted_folds(
+        split,
+        24,
+        feature_columns(),
+        "isFraud",
+        "xgboost",
+        PARAMS,
+        ResamplingConfig(method="class_weight", sampling_strategy=0.1),
+        seed=2,
+    )
+    pending = split.train["step"] > split.train["step"].max() - 24
+    n_pending, n_matured = int(pending.sum()), int((~pending).sum())
+    train = folds.train
+    assert MIN_LABEL_FREQUENCY <= c <= 1
+    assert len(train.X) == n_matured + 2 * n_pending
+    assert train.row_weight is not None
+    w_positive = train.row_weight[n_matured : n_matured + n_pending]
+    w_negative = train.row_weight[n_matured + n_pending :]
+    np.testing.assert_allclose(w_positive + w_negative, 1.0)
+    assert train.y.iloc[n_matured : n_matured + n_pending].eq(1).all()
+    assert train.y.iloc[n_matured + n_pending :].eq(0).all()
+    labels = train.y.to_numpy()
+    weighted_positive = train.row_weight[labels == 1].sum()
+    weighted_negative = train.row_weight[labels == 0].sum()
+    assert train.scale_pos_weight == pytest.approx(
+        0.1 * weighted_negative / weighted_positive
+    )
+    pd.testing.assert_frame_equal(folds.X_test, split.test[feature_columns()])
+
+
+def test_pu_weighting_recovers_part_of_the_relabelling_loss(split) -> None:
+    def pr_auc_at(treatment: str) -> float:
+        table = label_delay_experiment(
+            split,
+            feature_columns(),
+            "isFraud",
+            "xgboost",
+            PARAMS,
+            EvaluationConfig(cost_false_negative=25.0),
+            ResamplingConfig(method="class_weight"),
+            delays=(48,),
+            treatment=treatment,
+            seed=2,
+        )
+        return float(table.loc[48, "test_pr_auc"])
+
+    assert pr_auc_at("pu_weighted") > pr_auc_at("as_legitimate")
+
+
+@pytest.mark.parametrize("treatment", ["drop", "as_legitimate", "pu_weighted"])
 def test_experiment_on_synthetic_log(split, treatment: str) -> None:
     table = label_delay_experiment(
         split,
@@ -85,6 +158,11 @@ def test_experiment_on_synthetic_log(split, treatment: str) -> None:
         assert table["train_rows"].is_monotonic_decreasing
     else:
         assert (table["train_rows"] == len(split.train)).all()
+    if treatment == "pu_weighted":
+        assert np.isnan(table.loc[0, "label_frequency"])
+        assert table.loc[[24, 48], "label_frequency"].between(0, 1).all()
+    else:
+        assert table["label_frequency"].isna().all()
     assert np.allclose(
         table["delta_pr_auc"], table["test_pr_auc"] - table.loc[0, "test_pr_auc"]
     )

@@ -197,7 +197,17 @@ A single chronological split gives one test period. The rolling-origin backtest 
 
 ### Label delay
 
-Fraud labels arrive after a chargeback or an investigation, so at retraining time the latest transactions have no confirmed label. The experiment (`fraud-detection label-delay`) withholds the labels of the last $d$ training steps, $[T_{train} - d + 1, T_{train}]$, refits the model, and reports the test PR-AUC difference $\Delta(d) = \mathrm{AP}(d) - \mathrm{AP}(0)$. Two treatments of the unlabelled rows are compared: `drop` trains on matured labels only, and `as_legitimate` keeps the rows with label 0, so their frauds become label noise. Validation and test labels are kept, which isolates the effect on the training data; in production the validation period would be delayed as well. Point-in-time features depend on transactions, not labels, and are not rebuilt. With `evaluation.bootstrap_resamples` above zero, $\Delta(d)$ receives a paired block bootstrap interval over test steps.
+Fraud labels arrive after a chargeback or an investigation, so at retraining time the latest transactions have no confirmed label. The experiment (`fraud-detection label-delay`) withholds the labels of the last $d$ training steps, $[T_{train} - d + 1, T_{train}]$, refits the model, and reports the test PR-AUC difference $\Delta(d) = \mathrm{AP}(d) - \mathrm{AP}(0)$. Three treatments of the unlabelled rows are compared: `drop` trains on matured labels only, `as_legitimate` keeps the rows with label 0, so their frauds become label noise, and `pu_weighted` applies a positive-unlabelled correction.
+
+The correction follows Elkan and Noto (2008). Let $s = 1$ mark a fraud whose label has matured, so the `as_legitimate` labels are the observed $s$. If matured frauds are a random sample of all frauds, the label frequency $c = P(s = 1 \mid y = 1)$ does not depend on $x$, and
+
+$$
+P(s = 1 \mid x) = c \, P(y = 1 \mid x).
+$$
+
+A first model $g(x)$ of $P(s = 1 \mid x)$ is fitted on the observed labels without rebalancing, and $c$ is estimated by the mean of $g$ over the validation frauds, their estimator $e_1$. Because a pending row is fraudulent with probability $P(y = 1 \mid x)$, each pending row enters the training fold twice: as a fraud with weight $w(x) = \min\{g(x)/\hat{c}, 1\}$ and as legitimate with weight $1 - w(x)$. Matured rows keep their label and unit weight. Row weights do not survive undersampling or SMOTE, so this arm uses class weighting at the configured ratio, computed on the weighted class totals; with `resampling.method` set to `class_weight` or `none`, the three arms differ only in the treatment. The estimate $e_1$ equals $c$ only when $g$ is calibrated and the classes do not overlap. Otherwise $E[g(x) \mid y = 1] = c \, E[P(y = 1 \mid x) \mid y = 1] < c$, so $\hat{c}$ is biased downward and the pending rows receive too much fraud weight. The table reports $\hat{c}$ next to the counts of matured and hidden frauds, whose ratio is the realised $c$ in an experiment where the labels are only withheld. Selection by time satisfies the random-sample assumption only if the fraud mechanism does not change over the training period.
+
+Validation and test labels are kept, which isolates the effect on the training data; in production the validation period would be delayed as well. Point-in-time features depend on transactions, not labels, and are not rebuilt. With `evaluation.bootstrap_resamples` above zero, $\Delta(d)$ receives a paired block bootstrap interval over test steps.
 
 ### Fraud rate of an unlabelled period
 
@@ -305,6 +315,8 @@ Dietterich, T. G. (1998). Approximate statistical tests for comparing supervised
 Efron, B., and Tibshirani, R. J. (1993). *An Introduction to the Bootstrap*. Chapman and Hall.
 
 Elkan, C. (2001). The foundations of cost-sensitive learning. *Proceedings of the 17th International Joint Conference on Artificial Intelligence*, 973-978.
+
+Elkan, C., and Noto, K. (2008). Learning classifiers from only positive and unlabeled data. *Proceedings of the 14th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 213-220.
 
 Fisher, A., Rudin, C., and Dominici, F. (2019). All models are wrong, but many are useful: Learning a variable's importance by studying an entire class of prediction models simultaneously. *Journal of Machine Learning Research*, 20(177), 1-81.
 
