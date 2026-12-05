@@ -14,6 +14,7 @@ from fraud_detection import (
     evaluate,
     label_delay,
     report,
+    retraining,
     train,
     tune,
 )
@@ -76,6 +77,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cost_weighting.add_arguments(cost_parser)
     cost_parser.set_defaults(handler=cost_weighting.run_from_args)
+
+    retraining_parser = commands.add_parser(
+        "retraining",
+        help="Compare retraining cadences with a static model over a horizon.",
+    )
+    retraining.add_arguments(retraining_parser)
+    retraining_parser.set_defaults(handler=retraining.run_from_args)
 
     compare_parser = commands.add_parser(
         "compare-runs",

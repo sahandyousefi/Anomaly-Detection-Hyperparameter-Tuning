@@ -85,6 +85,7 @@ The console script `fraud-detection` (`fraud_detection.cli`) exposes one subcomm
 | `train` | Fit, threshold, and evaluate one model | `metrics.json`, `split_summary.csv`, `test_segments.csv`, `test_intervals.csv`, `validation_test_drift.csv`, `figures/`, `artifact/` |
 | `evaluate` | Compare model families on identical folds | Comparison table (CSV and Markdown) |
 | `backtest` | Refit, threshold, and evaluate at successive rolling origins | Per-window table and its spread (CSV and Markdown) |
+| `retraining` | Score the last steps with a static model and with models refitted on a schedule | Per-window and per-policy tables (CSV and Markdown) |
 | `label-delay` | Refit with the labels of the latest training steps withheld, dropped, relabelled, or reweighted | Test metrics per delay (CSV and Markdown) |
 | `report` | Collect the outputs of a training run, and of `backtest` and `label-delay` when given, into one document | `report.md` |
 | `score` | Score a file offline with a saved artifact | Scored rows, summary, optional metrics |
