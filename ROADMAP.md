@@ -121,6 +121,18 @@ Phases 0 to 9 deliver a single scored threshold evaluated with uncertainty. A re
 Two gaps remain between the offline protocol and operation. The scoring service rebuilds point-in-time features from a batch of raw transactions, so a single incoming transaction cannot be scored without its account history, and nothing tests that online and offline features agree. The decision threshold is fixed on validation, although the fraud rate and the score distribution of later periods move, and labels arrive late. This phase adds an incremental feature state, decision rules with stated guarantees or explicit adaptation, and monitoring that detects when the conditions of the threshold choice no longer hold.
 
 
+## Phase 12: Operating policy under delay, drift, and limited capacity
+
+Phase 11 measures each operational factor on its own: the change detector runs on two fixed files, the label-delay experiment refits once, the retraining simulation assumes labels are known at every refit, and the capacity policy treats each step as an independent review period. This phase combines them into one operating policy and documents the evidence behind it.
+
+- [ ] Label delay inside the retraining simulation: each refit trains and validates on labels matured $d$ steps before its origin
+- [ ] Drift-triggered retraining: refit when a Page-Hinkley alarm on the per-step mean score fires, compared with scheduled cadences on cost and number of refits
+- [ ] `monitoring` section in `configs/default.yaml` (PSI bins, Page-Hinkley allowance and threshold) read by the drift command and the retraining simulation
+- [ ] Review queue with carry-over: alerts beyond the per-step capacity wait in a first-in, first-out backlog; report backlog length, review delay, and fraud amount exposed while waiting
+- [ ] Cost curves (Drummond and Holte, 2006) of the selected model on the test fold, with normalised expected cost across operating conditions
+- [ ] `fraud-detection report --retraining`: the retraining policy table in the run report
+- [ ] Model card section on monitoring and retraining: alarms, retraining policy, and the evidence each relies on
+
 ## Requires the PaySim file
 
 These items need the real dataset, which is not available in CI. They are run locally and are not part of the ordered phases.
