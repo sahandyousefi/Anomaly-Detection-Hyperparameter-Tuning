@@ -58,6 +58,7 @@ def results(feature_table: pd.DataFrame) -> pd.DataFrame:
         ({"cadences": ()}, "At least one"),
         ({"cadences": (0, 18)}, "Cadence 18"),
         ({"cadences": (-24,)}, "Cadence -24"),
+        ({"label_delay_steps": -1}, "label_delay_steps"),
     ],
 )
 def test_invalid_settings_rejected(kwargs: dict, match: str) -> None:
@@ -160,6 +161,41 @@ def test_short_history_rejected(feature_table: pd.DataFrame) -> None:
         )
 
 
+def test_delayed_refit_uses_matured_labels_only(
+    feature_table: pd.DataFrame, results: pd.DataFrame
+) -> None:
+    delayed = _simulate(
+        feature_table,
+        RetrainingSettings(
+            horizon_steps=36,
+            window_steps=12,
+            validation_steps=24,
+            cadences=(12,),
+            label_delay_steps=12,
+        ),
+    ).set_index("window_start")
+    current = results[results["cadence"] == STATIC].set_index("window_start")
+    # A refit at step 85 with 12 steps of delay sees the data of a refit at 73
+    columns = ["threshold", "pr_auc", "cost", "tp", "fp", "fn"]
+    pd.testing.assert_series_equal(
+        delayed.loc[85, columns], current.loc[85, columns], check_names=False
+    )
+    assert delayed.loc[85, "model_origin"] == 85
+
+
+def test_label_delay_shortens_the_history(feature_table: pd.DataFrame) -> None:
+    with pytest.raises(ValueError, match="leave 12 training steps"):
+        _simulate(
+            feature_table,
+            RetrainingSettings(
+                horizon_steps=48,
+                window_steps=12,
+                validation_steps=24,
+                label_delay_steps=36,
+            ),
+        )
+
+
 def test_unfittable_start_rejected(feature_table: pd.DataFrame) -> None:
     table = feature_table.assign(isFraud=0)
     with pytest.raises(ValueError, match="cannot be fitted"):
@@ -192,6 +228,8 @@ def test_cli_retraining_with_synthetic_rows(tmp_path: Path) -> None:
             "96",
             "--validation-steps",
             "192",
+            "--label-delay",
+            "24",
         ]
     )
     assert code == 0
@@ -203,3 +241,4 @@ def test_cli_retraining_with_synthetic_rows(tmp_path: Path) -> None:
     run = json.loads((out / "retraining_run.json").read_text())
     assert run["synthetic_data"] is True
     assert run["settings"]["cadences"] == [0, 96]
+    assert run["settings"]["label_delay_steps"] == 24

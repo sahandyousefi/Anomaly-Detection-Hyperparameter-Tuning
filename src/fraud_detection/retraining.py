@@ -10,6 +10,7 @@ Usage::
 
     fraud-detection retraining --config configs/default.yaml
     fraud-detection retraining --cadences 0 24 48 --horizon-steps 96
+    fraud-detection retraining --cadences 0 24 --label-delay 48
 """
 
 from __future__ import annotations
@@ -154,6 +155,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="Validation steps before each refit (default: %(default)s).",
     )
     parser.add_argument(
+        "--label-delay",
+        type=int,
+        default=defaults.label_delay_steps,
+        metavar="STEPS",
+        help="Steps before each refit whose labels have not matured"
+        " (default: %(default)s).",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -178,6 +187,7 @@ def run_from_args(args: argparse.Namespace) -> int:
         window_steps=args.window_steps,
         validation_steps=args.validation_steps,
         cadences=tuple(dict.fromkeys(args.cadences)),
+        label_delay_steps=args.label_delay,
     )
     df = load_dataset(config, args.synthetic_rows)
     results = retraining_from_config(df, config, settings)

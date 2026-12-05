@@ -20,9 +20,21 @@ single origin :math:`\tau_H`. A refit at origin :math:`o` uses
 chooses the threshold on validation, and scores every window from :math:`o`
 until the next refit. Cadences are multiples of :math:`w`, so each window is
 scored by one model. A refit whose training or validation period lacks one
-class fails, and the model in force is kept, as a scheduler would. The
-simulation assumes that the labels of every step before an origin are known
-at that origin.
+class fails, and the model in force is kept, as a scheduler would.
+
+With a label delay of :math:`d` steps, only the labels of steps before
+:math:`o - d` have matured at the origin, so both periods move back by
+:math:`d`:
+
+.. math::
+
+    \text{train} = [\tau_0,\ o - d - v - 1], \qquad
+    \text{validation} = [o - d - v,\ o - d - 1].
+
+The rows of the last :math:`d` steps are not used, which is the ``drop``
+treatment of :mod:`fraud_detection.evaluation.label_delay` applied to both
+periods. With :math:`d = 0` the labels of every step before the origin are
+known.
 
 Per window, the table gives PR-AUC, recall, precision, and the
 misclassification cost at the model's own threshold. The summary pools the
@@ -71,6 +83,9 @@ class RetrainingSettings:
         cadences are multiples of ``window_steps``.
     min_train_steps
         Minimum length of the training period at the first origin.
+    label_delay_steps
+        Number of steps :math:`d` before each origin whose labels have not
+        matured.
     """
 
     horizon_steps: int = 144
@@ -78,11 +93,14 @@ class RetrainingSettings:
     validation_steps: int = 48
     cadences: tuple[int, ...] = (STATIC, 24, 72)
     min_train_steps: int = 24
+    label_delay_steps: int = 0
 
     def __post_init__(self) -> None:
         lengths = (self.horizon_steps, self.window_steps, self.validation_steps)
         if min(lengths) < 1 or self.min_train_steps < 1:
             raise ValueError("Horizon, window, and period lengths must be positive.")
+        if self.label_delay_steps < 0:
+            raise ValueError("label_delay_steps must be non-negative.")
         if self.horizon_steps % self.window_steps:
             raise ValueError("window_steps must divide horizon_steps.")
         if not self.cadences:
@@ -132,14 +150,16 @@ def _refit(
     evaluation: EvaluationConfig,
     resampling: ResamplingConfig,
     validation_steps: int,
+    label_delay_steps: int,
     time_column: str,
     seed: int,
 ) -> _Refit | None:
+    labelled_end = origin - label_delay_steps - 1
     bounds = StepBoundaries(
         train_start=first_step,
-        train_end=origin - validation_steps - 1,
-        validation_start=origin - validation_steps,
-        validation_end=origin - 1,
+        train_end=labelled_end - validation_steps,
+        validation_start=labelled_end - validation_steps + 1,
+        validation_end=labelled_end,
         test_start=origin,
         test_end=origin - 1,
     )
@@ -250,7 +270,9 @@ def simulate_retraining(
     steps = table[time_column]
     first_step, last_step = int(steps.min()), int(steps.max())
     start = last_step - settings.horizon_steps + 1
-    train_steps = start - settings.validation_steps - first_step
+    train_steps = (
+        start - settings.label_delay_steps - settings.validation_steps - first_step
+    )
     if train_steps < settings.min_train_steps:
         raise ValueError(
             f"Steps {first_step}-{last_step} leave {train_steps} training steps "
@@ -272,6 +294,7 @@ def simulate_retraining(
                 evaluation,
                 resampling,
                 settings.validation_steps,
+                settings.label_delay_steps,
                 time_column,
                 seed,
             )
