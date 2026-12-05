@@ -72,7 +72,7 @@ Arrows show data dependencies, and edge labels name the period or file that is p
 | Tracking | `tracking.mlflow_run`, `tracking.pyfunc_model` | Run outputs | MLflow parameters, metrics, artifacts, pyfunc model |
 | Online scoring | `serving.api`, `serving.schemas` | JSON transactions with history | Score, alert, reason codes |
 | Offline scoring | `serving.batch` | CSV window and earlier history | Scored CSV and labelled-batch metrics |
-| Monitoring | `monitoring.drift` | Reference and current periods | Per-feature and score PSI and KS |
+| Monitoring | `monitoring.drift`, `monitoring.change_detection` | Reference and current periods | Per-feature and score PSI and KS, Page-Hinkley alarms on the per-step alert rate and mean score |
 
 ## Command-line entry points
 
@@ -88,7 +88,7 @@ The console script `fraud-detection` (`fraud_detection.cli`) exposes one subcomm
 | `label-delay` | Refit with the labels of the latest training steps withheld | Test metrics per delay (CSV and Markdown) |
 | `report` | Collect the outputs of a training run, and of `backtest` and `label-delay` when given, into one document | `report.md` |
 | `score` | Score a file offline with a saved artifact | Scored rows, summary, optional metrics |
-| `drift` | Compare feature and score distributions between periods | Drift table (CSV and Markdown) |
+| `drift` | Compare feature and score distributions between periods and detect changes step by step | `drift.csv`, `step_series.csv`, `change_points.csv`, `drift.md`, `summary.json` |
 
 The `Makefile` chains these commands (`make tune train-tuned evaluate`) and runs the same chain on synthetic data in CI (`make smoke`).
 

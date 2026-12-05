@@ -91,7 +91,8 @@ def build_parser() -> argparse.ArgumentParser:
     report_parser.set_defaults(handler=report.run_from_args)
 
     drift_parser = commands.add_parser(
-        "drift", help="Feature and score drift (PSI, KS) between two periods."
+        "drift",
+        help="Feature and score drift (PSI, KS) and change detection between periods.",
     )
     drift.add_arguments(drift_parser)
     drift_parser.set_defaults(handler=drift.run_from_args)

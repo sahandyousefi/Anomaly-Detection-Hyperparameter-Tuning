@@ -107,7 +107,7 @@ TreeSHAP values (Lundberg and Lee, 2017) give global importance, dependence and 
 
 ### Serving and monitoring
 
-`fraud-detection train` writes a self-contained artifact: the model, an ordered feature schema versioned by content digest, and a manifest with the threshold and provenance. A FastAPI service and an offline `score` command rebuild features from raw transactions with the training code and reject inputs that do not match the schema. Drift between periods is measured per feature and for the score with the population stability index and the two-sample Kolmogorov-Smirnov statistic. The data flow is shown in [docs/architecture.md](docs/architecture.md).
+`fraud-detection train` writes a self-contained artifact: the model, an ordered feature schema versioned by content digest, and a manifest with the threshold and provenance. A FastAPI service and an offline `score` command rebuild features from raw transactions with the training code and reject inputs that do not match the schema. Drift between periods is measured per feature and for the score with the population stability index and the two-sample Kolmogorov-Smirnov statistic. The same command runs a two-sided Page-Hinkley test (Page, 1954; Hinkley, 1971) on the per-step alert rate and mean score, standardised by the reference steps, and reports the step of the first alarm in the monitored period. The data flow is shown in [docs/architecture.md](docs/architecture.md).
 
 ## 5. Results
 
@@ -241,7 +241,7 @@ Notebooks 01 and 02 run on the PaySim file when it is present and on synthetic d
 |   |-- explain/                SHAP, reason codes, importance comparison, stability
 |   |-- tracking/               MLflow logging and pyfunc wrapper
 |   |-- serving/                artifact, FastAPI service, batch scoring
-|   |-- monitoring/             PSI and KS drift
+|   |-- monitoring/             PSI and KS drift, Page-Hinkley change detection
 |-- tests/                      unit, leakage, integration, and notebook tests
 |-- Dockerfile, docker-compose.yml, Makefile, pyproject.toml
 ```
@@ -290,6 +290,8 @@ Dietterich, T. G. (1998). Approximate statistical tests for comparing supervised
 
 Elkan, C. (2001). The foundations of cost-sensitive learning. *Proceedings of the 17th International Joint Conference on Artificial Intelligence*, 973-978.
 
+Hinkley, D. V. (1971). Inference about the change-point from cumulative sum tests. *Biometrika*, 58(3), 509-523.
+
 Ke, G., Meng, Q., Finley, T., Wang, T., Chen, W., Ma, W., Ye, Q., and Liu, T.-Y. (2017). LightGBM: A highly efficient gradient boosting decision tree. *Advances in Neural Information Processing Systems 30*.
 
 Kingma, D. P., and Welling, M. (2014). Auto-encoding variational Bayes. *International Conference on Learning Representations*.
@@ -305,6 +307,8 @@ Lundberg, S. M., and Lee, S.-I. (2017). A unified approach to interpreting model
 McNemar, Q. (1947). Note on the sampling error of the difference between correlated proportions or percentages. *Psychometrika*, 12(2), 153-157.
 
 Mitchell, M., Wu, S., Zaldivar, A., Barnes, P., Vasserman, L., Hutchinson, B., Spitzer, E., Raji, I. D., and Gebru, T. (2019). Model cards for model reporting. *Proceedings of the Conference on Fairness, Accountability, and Transparency*, 220-229.
+
+Page, E. S. (1954). Continuous inspection schemes. *Biometrika*, 41(1/2), 100-115.
 
 Prokhorenkova, L., Gusev, G., Vorobev, A., Dorogush, A. V., and Gulin, A. (2018). CatBoost: Unbiased boosting with categorical features. *Advances in Neural Information Processing Systems 31*.
 

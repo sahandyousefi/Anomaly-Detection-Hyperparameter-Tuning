@@ -251,6 +251,14 @@ $$
 
 with missing values as their own bin (Siddiqi, 2006), and with the two-sample Kolmogorov-Smirnov statistic $D = \sup_x |F_{ref}(x) - F_{cur}(x)|$ (Massey, 1951). The thresholds 0.1 and 0.25 on PSI are conventions, not tests. At PaySim sample sizes almost any difference in $D$ is significant, so $D$ itself is the quantity to monitor.
 
+PSI and KS compare two fixed periods and say nothing about when a change began. The `drift` command therefore also aggregates each period by step into the alert rate $r_\tau$ and the mean score $\bar{s}_\tau$, standardises both series with the mean and standard deviation of the reference steps, and runs the Page-Hinkley test (Page, 1954; Hinkley, 1971) on the reference steps followed by the current steps. For an upward change, with running mean $\bar{x}_t$ of the standardised series,
+
+$$
+m_t = \sum_{i=1}^{t} (x_i - \bar{x}_i - \delta), \qquad \mathrm{PH}_t = m_t - \min_{s \le t} m_s,
+$$
+
+and an alarm is raised when $\mathrm{PH}_t > \lambda$; the downward test is symmetric, and the statistic restarts after each alarm. The defaults $\delta = 0.5$ and $\lambda = 5$ are in reference standard deviations, the usual choice for a CUSUM chart tuned to a shift of one standard deviation. Alarms among the reference steps are false alarms by construction and are reported separately as a check of $\lambda$. On synthetic logs where the amounts of all transactions from a given step are tripled, the upward tests on both series alarm within five steps of the change, and an unshifted log raises no upward alarm (`tests/test_change_detection.py`). The standardisation ignores that the variance of $r_\tau$ depends on the number of transactions in the step, so steps with few transactions weigh as much as busy ones.
+
 ## 12. Assumptions and limitations
 
 - **Simulated data.** PaySim is calibrated on real aggregates, but its fraud mechanism is a single scripted pattern. Performance on PaySim is an upper bound on what the same pipeline would achieve on real transactions, where fraud is adaptive and heterogeneous.
@@ -302,6 +310,8 @@ Fisher, A., Rudin, C., and Dominici, F. (2019). All models are wrong, but many a
 
 Higgins, I., Matthey, L., Pal, A., Burgess, C., Glorot, X., Botvinick, M., Mohamed, S., and Lerchner, A. (2017). beta-VAE: Learning basic visual concepts with a constrained variational framework. *International Conference on Learning Representations*.
 
+Hinkley, D. V. (1971). Inference about the change-point from cumulative sum tests. *Biometrika*, 58(3), 509-523.
+
 Ke, G., Meng, Q., Finley, T., Wang, T., Chen, W., Ma, W., Ye, Q., and Liu, T.-Y. (2017). LightGBM: A highly efficient gradient boosting decision tree. *Advances in Neural Information Processing Systems 30*.
 
 Kingma, D. P., and Welling, M. (2014). Auto-encoding variational Bayes. *International Conference on Learning Representations*.
@@ -321,6 +331,8 @@ Lundberg, S. M., Erion, G., Chen, H., DeGrave, A., Prutkin, J. M., Nair, B., Kat
 Massey, F. J. (1951). The Kolmogorov-Smirnov test for goodness of fit. *Journal of the American Statistical Association*, 46(253), 68-78.
 
 McNemar, Q. (1947). Note on the sampling error of the difference between correlated proportions or percentages. *Psychometrika*, 12(2), 153-157.
+
+Page, E. S. (1954). Continuous inspection schemes. *Biometrika*, 41(1/2), 100-115.
 
 Platt, J. (1999). Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods. In *Advances in Large Margin Classifiers*, MIT Press, 61-74.
 

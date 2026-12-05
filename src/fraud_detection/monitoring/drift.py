@@ -33,11 +33,17 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike
 from scipy import stats
+
+from fraud_detection.monitoring import change_detection
+
+if TYPE_CHECKING:
+    from fraud_detection.serving.artifact import ModelArtifact
 
 logger = logging.getLogger(__name__)
 
@@ -234,13 +240,21 @@ def markdown_report(table: pd.DataFrame, title: str) -> str:
     return header + "\n".join(lines) + "\n"
 
 
-def _scored_features(artifact_dir: Path, transactions: pd.DataFrame) -> pd.DataFrame:
-    from fraud_detection.serving.artifact import load_artifact
-
-    artifact = load_artifact(artifact_dir)
+def _scored_features(
+    artifact: ModelArtifact, transactions: pd.DataFrame
+) -> pd.DataFrame:
     features = artifact.build_features(transactions)
     features[SCORE_COLUMN] = artifact.model.predict_scores(features)
     return features
+
+
+def _step_series(
+    artifact: ModelArtifact, transactions: pd.DataFrame, features: pd.DataFrame
+) -> pd.DataFrame:
+    steps = transactions.loc[features.index, artifact.schema.time_column]
+    return change_detection.step_series(
+        steps, features[SCORE_COLUMN], artifact.threshold
+    )
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -264,6 +278,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--output", type=Path, default=Path("reports/drift"), help="Report directory."
     )
     parser.add_argument("--bins", type=int, default=DEFAULT_BINS)
+    parser.add_argument(
+        "--ph-delta",
+        type=float,
+        default=change_detection.DEFAULT_DELTA,
+        help="Page-Hinkley allowance in reference standard deviations.",
+    )
+    parser.add_argument(
+        "--ph-threshold",
+        type=float,
+        default=change_detection.DEFAULT_THRESHOLD,
+        help="Page-Hinkley alarm threshold in reference standard deviations.",
+    )
 
 
 def run_from_args(args: argparse.Namespace) -> int:
@@ -271,15 +297,38 @@ def run_from_args(args: argparse.Namespace) -> int:
 
     Each period is featurised on its own, so account aggregates only see
     history inside that file; pass files that include the account history
-    needed for the features to be comparable.
+    needed for the features to be comparable. The per-step alert rate and
+    mean score of the reference steps, followed by those of the current
+    steps, are passed to the Page-Hinkley test.
     """
-    reference = _scored_features(args.artifact, pd.read_csv(args.reference))
-    current = _scored_features(args.artifact, pd.read_csv(args.current))
+    from fraud_detection.serving.artifact import load_artifact
+
+    artifact = load_artifact(args.artifact)
+    reference_raw = pd.read_csv(args.reference)
+    current_raw = pd.read_csv(args.current)
+    reference = _scored_features(artifact, reference_raw)
+    current = _scored_features(artifact, current_raw)
     table = drift_report(reference, current, n_bins=args.bins)
+    reference_steps = _step_series(artifact, reference_raw, reference)
+    current_steps = _step_series(artifact, current_raw, current)
+    changes = change_detection.detect_changes(
+        reference_steps,
+        current_steps,
+        delta=args.ph_delta,
+        threshold=args.ph_threshold,
+    )
     args.output.mkdir(parents=True, exist_ok=True)
     table.to_csv(args.output / "drift.csv")
+    pd.concat(
+        {"reference": reference_steps, "current": current_steps}, names=["period"]
+    ).to_csv(args.output / "step_series.csv")
+    changes.to_csv(args.output / "change_points.csv", index=False)
     title = f"Drift of {args.current.name} against {args.reference.name}"
-    (args.output / "drift.md").write_text(markdown_report(table, title))
+    (args.output / "drift.md").write_text(
+        markdown_report(table, title)
+        + "\n"
+        + change_detection.markdown_section(changes, args.ph_delta, args.ph_threshold)
+    )
     score = table.loc[SCORE_COLUMN]
     summary = {
         "score_psi": float(score.psi),
@@ -288,6 +337,10 @@ def run_from_args(args: argparse.Namespace) -> int:
         "significant_features": table.index[table["status"] == "significant"]
         .drop(SCORE_COLUMN, errors="ignore")
         .tolist(),
+        "change_alarms": {
+            f"{row.series}_{row.direction}": row.current_alarms
+            for row in changes.itertuples(index=False)
+        },
     }
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     logger.info(

@@ -1,1 +1,1 @@
-"""Feature and score drift statistics."""
+"""Feature and score drift statistics and sequential change detection."""

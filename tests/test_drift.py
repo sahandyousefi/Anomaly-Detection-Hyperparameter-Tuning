@@ -152,4 +152,17 @@ def test_drift_command(tmp_path: Path) -> None:
     summary = json.loads((output / "summary.json").read_text())
     assert "log_amount" in summary["significant_features"]
     assert "score" not in summary["significant_features"]
-    assert (output / "drift.md").read_text().startswith("# Drift of current.csv")
+    assert set(summary["change_alarms"]) == {
+        "alert_rate_up",
+        "alert_rate_down",
+        "mean_score_up",
+        "mean_score_down",
+    }
+    report = (output / "drift.md").read_text()
+    assert report.startswith("# Drift of current.csv")
+    assert "## Sequential change detection" in report
+    changes = pd.read_csv(output / "change_points.csv")
+    assert len(changes) == 4
+    series = pd.read_csv(output / "step_series.csv")
+    assert set(series["period"]) == {"reference", "current"}
+    assert series.loc[series["period"] == "current", "n"].sum() == len(current)
