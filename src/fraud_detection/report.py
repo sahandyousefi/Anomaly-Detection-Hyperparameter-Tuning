@@ -6,8 +6,9 @@ sizes, validation and test metrics at the chosen threshold, the alert-capacity
 policy when configured, the label-free estimate of the test fraud rate, block
 bootstrap intervals, test metrics by segment,
 validation-to-test drift, and links to the test-fold figures. Tables from
-``fraud-detection backtest`` and ``fraud-detection label-delay`` are appended
-when their output directories are given.
+``fraud-detection backtest``, ``fraud-detection label-delay``, and
+``fraud-detection retraining`` are appended when their output directories are
+given.
 
 The report only restates numbers already on disk. A run on synthetic data is
 labelled as such at the top of the document.
@@ -16,6 +17,7 @@ Usage::
 
     fraud-detection report --run artifacts/model
     fraud-detection report --run artifacts/model --backtest artifacts/backtest
+    fraud-detection report --run artifacts/model --retraining artifacts/retraining
     fraud-detection report --run artifacts/model --output reports/run_report.md
 """
 
@@ -32,6 +34,7 @@ from typing import Any
 import pandas as pd
 
 from fraud_detection.evaluate import markdown_table
+from fraud_detection.evaluation.retraining import DRIFT, STATIC
 from fraud_detection.monitoring.drift import SCORE_COLUMN
 
 logger = logging.getLogger(__name__)
@@ -307,11 +310,49 @@ def label_delay_section(label_delay_dir: Path) -> str | None:
     return None if table is None else markdown_table(table)
 
 
+def policy_label(cadence: int) -> str:
+    """Readable name of a retraining policy from its cadence."""
+    if cadence == STATIC:
+        return "static"
+    if cadence == DRIFT:
+        return "drift-triggered"
+    return f"every {cadence} steps"
+
+
+def retraining_section(retraining_dir: Path) -> str | None:
+    """Policy table of the retraining simulation, if present."""
+    summary = _read_csv(retraining_dir / "retraining_summary.csv")
+    if summary is None:
+        return None
+    summary.insert(0, "policy", summary["cadence"].map(policy_label))
+    summary = summary.drop(columns="cadence").set_index("policy")
+    run_path = retraining_dir / "retraining_run.json"
+    intro = ""
+    if run_path.is_file():
+        run = json.loads(run_path.read_text())
+        settings = run.get("settings", {})
+        intro = (
+            f"Horizon of {settings.get('horizon_steps')} steps in windows of "
+            f"{settings.get('window_steps')}, validation of "
+            f"{settings.get('validation_steps')} steps before each refit, and a "
+            f"label delay of {settings.get('label_delay_steps')} steps. The "
+            "drift-triggered policy refits after a Page-Hinkley alarm on the "
+            f"per-step mean score (delta = {settings.get('drift_delta')}, "
+            f"lambda = {settings.get('drift_threshold')}). Costs are pooled over "
+            "the horizon; `cost_vs_static` is the difference to the static "
+            "model.\n\n"
+        )
+        if run.get("synthetic_data"):
+            intro = "Simulated on synthetic data. " + intro
+    return intro + markdown_table(summary)
+
+
 def build_report(
     run_dir: Path,
     backtest_dir: Path | None = None,
     label_delay_dir: Path | None = None,
     link_base: Path | None = None,
+    retraining_dir: Path | None = None,
 ) -> str:
     """Assemble the Markdown report of a training run.
 
@@ -326,6 +367,8 @@ def build_report(
     link_base
         Directory the report will be written to, used to make figure links
         relative. Defaults to ``run_dir``.
+    retraining_dir
+        Output directory of the retraining command, skipped like the others.
 
     Returns
     -------
@@ -395,6 +438,7 @@ def build_report(
     optional = (
         ("Rolling-origin backtest", backtest_dir, backtest_section),
         ("Label delay", label_delay_dir, label_delay_section),
+        ("Retraining policies", retraining_dir, retraining_section),
     )
     for title, directory, render in optional:
         if directory is None:
@@ -428,6 +472,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="Output directory of `fraud-detection label-delay`.",
     )
     parser.add_argument(
+        "--retraining",
+        type=Path,
+        default=None,
+        help="Output directory of `fraud-detection retraining`.",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -438,7 +488,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def run_from_args(args: argparse.Namespace) -> int:
     """Execute the ``report`` command from parsed arguments."""
     output = args.output or args.run / "report.md"
-    report = build_report(args.run, args.backtest, args.label_delay, output.parent)
+    report = build_report(
+        args.run,
+        args.backtest,
+        args.label_delay,
+        output.parent,
+        retraining_dir=args.retraining,
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(report)
     logger.info("Report written to %s", output)

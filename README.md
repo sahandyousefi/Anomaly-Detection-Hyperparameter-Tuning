@@ -173,7 +173,8 @@ fraud-detection retraining --cadences 0 24 72 -1 --horizon-steps 144 --output ar
 fraud-detection cost-weighting --clip-quantile 0.99 --output artifacts/cost_weighting
 fraud-detection compare-runs --champion artifacts/model --challenger artifacts/model_tuned
 fraud-detection report --run artifacts/model --backtest artifacts/backtest \
-    --label-delay artifacts/label_delay      # writes artifacts/model/report.md
+    --label-delay artifacts/label_delay \
+    --retraining artifacts/retraining        # writes artifacts/model/report.md
 fraud-detection score --artifact artifacts/model/artifact \
     --input data/raw/PS_20174392719_1491204439457_log.csv --start-step 650
 fraud-detection drift --help

@@ -98,12 +98,14 @@ compare-runs:  ## Champion-challenger test of ARTIFACTS/model against model_tune
 	$(CLI) compare-runs --champion $(ARTIFACTS)/model --challenger $(ARTIFACTS)/model_tuned \
 		--output $(ARTIFACTS)/champion_challenger
 
-# Backtest and label-delay tables are included when their directories exist
+# Backtest, label-delay, and retraining tables are included when their
+# directories exist
 report:  ## Markdown report of the training run in ARTIFACTS/model
 	@test -f $(ARTIFACTS)/model/metrics.json || { echo "Run make train first"; exit 1; }
 	$(CLI) report --run $(ARTIFACTS)/model \
 		$$(test -d $(ARTIFACTS)/backtest && echo --backtest $(ARTIFACTS)/backtest) \
-		$$(test -d $(ARTIFACTS)/label_delay && echo --label-delay $(ARTIFACTS)/label_delay)
+		$$(test -d $(ARTIFACTS)/label_delay && echo --label-delay $(ARTIFACTS)/label_delay) \
+		$$(test -d $(ARTIFACTS)/retraining && echo --retraining $(ARTIFACTS)/retraining)
 
 score:  ## Score SCORE_INPUT offline with MODEL_ARTIFACT (START_STEP, END_STEP, REASONS)
 	@test -f $(MODEL_ARTIFACT)/manifest.json || { echo "Run make train first"; exit 1; }

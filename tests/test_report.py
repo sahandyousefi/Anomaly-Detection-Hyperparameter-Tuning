@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 from fraud_detection import cli
-from fraud_detection.report import build_report, drift_section
+from fraud_detection.report import build_report, drift_section, policy_label
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -142,6 +142,56 @@ def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) 
     report = build_report(tmp_path)
     assert "first-in, first-out queue and 4 are reviewed per step" in report
     assert "| Maximum delay | 3 |" in report
+
+
+def _retraining_outputs(directory: Path) -> Path:
+    directory.mkdir()
+    summary = pd.DataFrame(
+        {
+            "cadence": [0, 24, -1],
+            "refits": [1, 6, 2],
+            "total_cost": [120.0, 90.0, 95.0],
+            "cost_vs_static": [0.0, -30.0, -25.0],
+        }
+    )
+    summary.to_csv(directory / "retraining_summary.csv", index=False)
+    settings = {
+        "horizon_steps": 144,
+        "window_steps": 24,
+        "validation_steps": 48,
+        "label_delay_steps": 12,
+        "drift_delta": 0.5,
+        "drift_threshold": 5.0,
+    }
+    run = {"synthetic_data": True, "settings": settings}
+    (directory / "retraining_run.json").write_text(json.dumps(run))
+    return directory
+
+
+def test_policy_labels() -> None:
+    assert policy_label(0) == "static"
+    assert policy_label(-1) == "drift-triggered"
+    assert policy_label(72) == "every 72 steps"
+
+
+def test_retraining_section(outputs: Path, tmp_path: Path) -> None:
+    directory = _retraining_outputs(tmp_path / "retraining")
+    report = build_report(outputs / "model", retraining_dir=directory)
+    section = report.split("## Retraining policies\n", 1)[1].lstrip()
+    assert section.startswith("Simulated on synthetic data. Horizon of 144 steps")
+    assert "label delay of 12 steps" in section
+    assert "| every 24 steps | 6 | 90 | -30 |" in section
+    assert "| drift-triggered | 2 | 95 | -25 |" in section
+    missing = build_report(outputs / "model", retraining_dir=tmp_path / "none")
+    assert "## Retraining policies" not in missing
+
+
+def test_cli_report_with_retraining(outputs: Path, tmp_path: Path) -> None:
+    directory = _retraining_outputs(tmp_path / "retraining")
+    target = tmp_path / "run.md"
+    args = ["report", "--run", str(outputs / "model"), "--output", str(target)]
+    assert cli.main([*args, "--retraining", str(directory)]) == 0
+    assert "## Retraining policies" in target.read_text()
 
 
 def test_missing_metrics_raises(tmp_path: Path) -> None:

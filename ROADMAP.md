@@ -126,7 +126,6 @@ Two gaps remain between the offline protocol and operation. The scoring service 
 
 Phase 11 measures each operational factor on its own: the change detector runs on two fixed files, the label-delay experiment refits once, the retraining simulation assumes labels are known at every refit, and the capacity policy treats each step as an independent review period. This phase combines them into one operating policy and documents the evidence behind it.
 
-- [ ] `fraud-detection report --retraining`: the retraining policy table in the run report
 - [ ] Model card section on monitoring and retraining: alarms, retraining policy, and the evidence each relies on
 
 ## Requires the PaySim file
@@ -232,3 +231,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-06: `monitoring` section in `configs/default.yaml` (PSI bins, Page-Hinkley allowance and threshold) read by the drift command and the retraining simulation
 - [x] 2026-12-06: Review queue with carry-over: alerts beyond the per-step capacity wait in a first-in, first-out backlog; report backlog length, review delay, and fraud amount exposed while waiting
 - [x] 2026-12-06: Cost curves (Drummond and Holte, 2006) of the selected model on the test fold, with normalised expected cost across operating conditions
+- [x] 2026-12-06: `fraud-detection report --retraining`: the retraining policy table in the run report

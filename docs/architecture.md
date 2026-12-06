@@ -87,7 +87,7 @@ The console script `fraud-detection` (`fraud_detection.cli`) exposes one subcomm
 | `backtest` | Refit, threshold, and evaluate at successive rolling origins | Per-window table and its spread (CSV and Markdown) |
 | `retraining` | Score the last steps with a static model, with models refitted on a schedule, and with refits triggered by score drift | Per-window and per-policy tables (CSV and Markdown) |
 | `label-delay` | Refit with the labels of the latest training steps withheld, dropped, relabelled, or reweighted | Test metrics per delay (CSV and Markdown) |
-| `report` | Collect the outputs of a training run, and of `backtest` and `label-delay` when given, into one document | `report.md` |
+| `report` | Collect the outputs of a training run, and of `backtest`, `label-delay`, and `retraining` when given, into one document | `report.md` |
 | `score` | Score a file offline with a saved artifact | Scored rows, summary, optional metrics |
 | `drift` | Compare feature and score distributions between periods and detect changes step by step | `drift.csv`, `step_series.csv`, `change_points.csv`, `drift.md`, `summary.json` |
 
