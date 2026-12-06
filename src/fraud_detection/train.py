@@ -21,7 +21,8 @@ type, amount band, and account history, ``validation_test_drift.csv`` with the
 shift of every feature and of the score from validation to test,
 ``test_intervals.csv`` with block bootstrap intervals of the test metrics (when
 ``evaluation.bootstrap_resamples`` is positive), the top-k-per-step alert
-cap in ``metrics.json`` (when ``evaluation.review_capacity`` is set), the
+cap and the first-in, first-out review queue of the test alerts in
+``metrics.json`` (when ``evaluation.review_capacity`` is set), the
 label-free EM estimate of the test fraud rate next to the observed rate in
 ``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
 test cost of the fixed validation threshold against the Bayes rule adapted to
@@ -76,6 +77,7 @@ from fraud_detection.evaluation.metrics import (
     ranking_report,
 )
 from fraud_detection.evaluation.prior_shift import calibrated_prior_shift
+from fraud_detection.evaluation.review_queue import simulate_queue, summarize_queue
 from fraud_detection.evaluation.segments import segment_frame, segment_metrics
 from fraud_detection.evaluation.threshold_adaptation import threshold_adaptation
 from fraud_detection.evaluation.thresholds import (
@@ -273,6 +275,17 @@ def _capacity_policy(
             choice.k,
             evaluation,
             min_score=threshold,
+        ),
+        # Alerts beyond the budget wait instead of being dropped
+        "queue": summarize_queue(
+            simulate_queue(
+                folds.y_test,
+                test_scores,
+                split.test[time_column],
+                split.test["amount"],
+                threshold,
+                evaluation.review_capacity,
+            )
         ),
     }
 

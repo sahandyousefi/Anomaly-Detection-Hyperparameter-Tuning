@@ -50,6 +50,21 @@ HEADLINE_METRICS: tuple[str, ...] = (
     "calibration_brier",
     "calibration_ece",
 )
+QUEUE_ROWS: dict[str, str] = {
+    "alerts": "Alerts",
+    "reviewed": "Reviewed",
+    "unreviewed": "Unreviewed at the end",
+    "mean_backlog": "Mean backlog",
+    "max_backlog": "Maximum backlog",
+    "mean_delay": "Mean review delay",
+    "p90_delay": "90th percentile of review delay",
+    "max_delay": "Maximum delay",
+    "frauds_alerted": "Frauds alerted",
+    "mean_fraud_delay": "Mean review delay of frauds",
+    "fraud_amount_steps": "Fraud amount times delay (amount-steps)",
+    "max_exposed_fraud_amount": "Maximum fraud amount waiting",
+    "unreviewed_fraud_amount": "Fraud amount unreviewed at the end",
+}
 CAPACITY_METRICS: tuple[str, ...] = (
     "alerts_per_step",
     "capped_steps",
@@ -142,7 +157,27 @@ def capacity_section(capacity: dict[str, Any]) -> str:
         "flagged. `capped_steps` is the share of steps in which the threshold "
         "admits more than k rows.\n\n"
     )
-    return intro + markdown_table(table)
+    section = intro + markdown_table(table)
+    if "queue" in capacity:
+        section += "\n" + queue_section(capacity["queue"])
+    return section
+
+
+def queue_section(queue: dict[str, Any]) -> str:
+    """Backlog and delay of the test alerts reviewed first in, first out."""
+    lines = ["| Quantity | Value |", "|---|---|"]
+    lines += [
+        f"| {label} | {_format_value(queue.get(key))} |"
+        for key, label in QUEUE_ROWS.items()
+    ]
+    intro = (
+        f"Test alerts at or above the threshold wait in a first-in, first-out "
+        f"queue and {_format_value(queue.get('capacity'))} are reviewed per step, "
+        "so alerts beyond the budget are delayed instead of dropped. Delays are "
+        "in steps; alerts still waiting at the end of the test period are "
+        "unreviewed, with delays censored there.\n\n"
+    )
+    return intro + "\n".join(lines) + "\n"
 
 
 def prior_shift_section(prior_shift: dict[str, Any]) -> str:

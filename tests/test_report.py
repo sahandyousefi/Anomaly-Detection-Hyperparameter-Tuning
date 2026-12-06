@@ -133,6 +133,13 @@ def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) 
     assert "## Alert-capacity policy" in report
     assert "Budget of 4 alerts per step; the validation fold selects k = 2." in report
     assert "| alerts_per_step | 1.5 | 1.5 |" in report
+    assert "## Alert-capacity policy" in report
+    assert "first-in, first-out" not in report
+    metrics["capacity"]["queue"] = {"capacity": 4.0, "alerts": 10.0, "max_delay": 3.0}
+    (tmp_path / "metrics.json").write_text(json.dumps(metrics))
+    report = build_report(tmp_path)
+    assert "first-in, first-out queue and 4 are reviewed per step" in report
+    assert "| Maximum delay | 3 |" in report
 
 
 def test_missing_metrics_raises(tmp_path: Path) -> None:

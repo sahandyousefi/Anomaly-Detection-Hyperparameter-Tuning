@@ -189,7 +189,13 @@ $$
 \hat{y}_i = \mathbf{1}\{s_i \ge t^\ast\} \, \mathbf{1}\{r_i < k\},
 $$
 
-and $k$ is the smallest minimiser of $C_{val}(k)$ over $k \in \{0, \dots, B\}$, so the budget is left partly unused when an extra alert per step costs more than it recovers. The test fold is scored once at $(t^\ast, k)$. The run reports, per fold, the mean number of alerts per step, the share of steps in which the threshold admits more than $k$ transactions (the steps where capacity binds), recall, precision, and normalised cost. The policy assumes that alerts are worked within their step and that unused capacity does not carry over; a queue that carries alerts forward would need a different evaluation. The budget is an operating assumption, not a quantity of the data.
+and $k$ is the smallest minimiser of $C_{val}(k)$ over $k \in \{0, \dots, B\}$, so the budget is left partly unused when an extra alert per step costs more than it recovers. The test fold is scored once at $(t^\ast, k)$. The run reports, per fold, the mean number of alerts per step, the share of steps in which the threshold admits more than $k$ transactions (the steps where capacity binds), recall, precision, and normalised cost. The policy assumes that alerts are worked within their step and that unused capacity does not carry over. The budget is an operating assumption, not a quantity of the data.
+
+The training run therefore also simulates a review queue on the test fold, in which alerts beyond the budget wait rather than being dropped. Every test transaction with $s_i \ge t^\ast$ joins a first-in, first-out queue at its arrival step $a_i$, ordered within a step by decreasing score, and in every step of the test period, including steps without arrivals, the team reviews up to $B$ alerts from the head of the queue after that step's arrivals have joined it. The review step $\rho_i$ gives the delay $d_i = \rho_i - a_i$; alerts still waiting after the last test step are unreviewed and their delays are censored there. The run reports the backlog $Q_\tau$ at the end of each step (mean and maximum), the mean and 90th percentile of the delay of reviewed alerts, the mean delay of reviewed frauds, the fraud amount waiting in the queue at the worst step, and the exposure
+
+$$E = \sum_{i:\ y_i = 1,\ s_i \ge t^\ast} \mathrm{amount}_i \, d_i$$
+
+in amount-steps. Unlike the capped rule, the queue changes when an alert is reviewed and not whether it is raised, so recall and precision at $t^\ast$ are those of the threshold rule; the cost of limited capacity appears as delay. A PaySim fraud moves its amount within its step, so $E$ measures how long a fraud stays unconfirmed, not money that could still be recovered by an earlier review.
 
 ### Stability over time
 
@@ -280,7 +286,7 @@ and an alarm is raised when $\mathrm{PH}_t > \lambda$; the downward test is symm
 - **Short horizon.** Thirty days of data leave a test period of a few days, so test metrics have wide sampling variation and the effect of seasonality cannot be studied.
 - **Label timing.** The main protocol assumes labels are known for the full training period. In practice fraud labels arrive with delay; the label-delay experiment measures the effect on the training side only, with validation labels still assumed known.
 - **Cost model.** The unit-cost objective ignores the amount. The amount-weighted objective assumes no recovery of missed funds and a constant review cost $c_R$ that is not estimated from data.
-- **Review capacity.** The capacity policy treats each hourly step as an independent review period with a fixed budget. Real review queues carry work over, and their capacity varies by shift.
+- **Review capacity.** The capped rule treats each hourly step as an independent review period, and the review queue carries work over at a constant budget per step. Real capacity varies by shift, and reviews take unequal time.
 - **Account history in scoring.** Point-in-time features need the earlier transactions of each account. A scoring process without that history computes different features from those seen in training.
 - **Independence of folds.** The embargo between periods is optional and short-range dependence (the same mule account across the boundary) is not otherwise modelled.
 

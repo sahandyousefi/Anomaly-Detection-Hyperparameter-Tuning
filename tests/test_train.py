@@ -129,6 +129,9 @@ def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
     assert capacity["budget"] == 3
     assert 0 <= capacity["k"] <= 3
     assert capacity["test"]["alerts_per_step"] <= capacity["k"]
+    queue = capacity["queue"]
+    assert queue["capacity"] == 3
+    assert queue["reviewed"] + queue["unreviewed"] == queue["alerts"]
     paths = save_artifacts(result, config, tmp_path / "out", synthetic=True)
     metrics = json.loads(paths["metrics"].read_text())
     assert metrics["capacity"]["k"] == capacity["k"]
