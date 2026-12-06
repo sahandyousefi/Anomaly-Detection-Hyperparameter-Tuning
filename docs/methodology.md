@@ -181,6 +181,14 @@ normalised by $\min\big(\sum_{i : y_i = 1} a_i,\ c_R \, n\big)$. It is set by `e
 
 The test fold is then scored once at $t^\ast$. All strategies assume that the score distribution and prevalence of the test period resemble those of the validation period; drift moves the realised cost and recall away from their validation values.
 
+**Cost curves.** The threshold is chosen for one fraud rate and one cost ratio, both of which are uncertain in operation. Following Drummond and Holte (2006), the operating condition is reduced to the probability cost $\mathrm{PC}(+) = p \, c_{FN} / \big(p \, c_{FN} + (1 - p) \, c_{FP}\big)$, and a classifier with error rates $\mathrm{FNR}$ and $\mathrm{FPR}$ has normalised expected cost
+
+$$
+\mathrm{NEC} = \mathrm{FNR} \cdot \mathrm{PC}(+) + \mathrm{FPR} \cdot \big(1 - \mathrm{PC}(+)\big),
+$$
+
+the expected cost per transaction divided by its largest possible value. The validation threshold is a straight line in $(\mathrm{PC}(+), \mathrm{NEC})$; the lower envelope of the lines of all test thresholds is the cost of the best threshold for each condition, chosen with the test labels, and the two trivial rules are the diagonals $\mathrm{PC}(+)$ and $1 - \mathrm{PC}(+)$. The training run draws these curves for the test fold, marks the condition given by the observed test fraud rate and the configured costs, and reports the NEC of the threshold and of the envelope at that condition, their difference, the areas under both curves (the mean NEC under a uniform $\mathrm{PC}(+)$), and the share of conditions in which the threshold beats both trivial rules. The difference at the observed condition is optimistic for the envelope, which uses the test labels. NEC is normalised by the worst classifier, whereas the reported `normalized_cost` is normalised by the better trivial policy; they differ by the factor $\min(\mathrm{PC}(+), 1 - \mathrm{PC}(+))$.
+
 ### Review capacity
 
 A global threshold fixes the alert rate only on average; in a busy step it can raise more alerts than the review team can work. With `evaluation.review_capacity` set to a budget of $B$ alerts per step, the training run also evaluates the threshold rule capped at $k$ alerts per step. Let $r_i$ be the zero-based rank of transaction $i$ by decreasing score within its step $\tau_i$, with ties broken by row order. The capped rule is
@@ -321,6 +329,8 @@ Dal Pozzolo, A., Caelen, O., Johnson, R. A., and Bontempi, G. (2015). Calibratin
 Davis, J., and Goadrich, M. (2006). The relationship between precision-recall and ROC curves. *Proceedings of the 23rd International Conference on Machine Learning*, 233-240.
 
 Dietterich, T. G. (1998). Approximate statistical tests for comparing supervised classification learning algorithms. *Neural Computation*, 10(7), 1895-1923.
+
+Drummond, C., and Holte, R. C. (2006). Cost curves: An improved method for visualizing classifier performance. *Machine Learning*, 65(1), 95-130.
 
 Efron, B., and Tibshirani, R. J. (1993). *An Introduction to the Bootstrap*. Chapman and Hall.
 

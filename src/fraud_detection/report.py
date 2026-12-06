@@ -87,6 +87,16 @@ DRIFT_ROWS = 10
 FIGURES: dict[str, str] = {
     "precision_recall": "Precision-recall curve of the test fold",
     "reliability": "Reliability diagram of the test fold",
+    "cost_curve": "Cost curves of the test fold",
+}
+COST_CURVE_ROWS: dict[str, str] = {
+    "operating_pc": "Probability cost PC(+) at the observed condition",
+    "threshold_nec": "NEC of the validation threshold",
+    "envelope_nec": "NEC of the best test threshold (envelope)",
+    "regret": "Difference",
+    "threshold_area": "Area under the threshold line",
+    "envelope_area": "Area under the envelope",
+    "pc_better_than_trivial": "Share of PC(+) where it beats both trivial rules",
 }
 
 SYNTHETIC_NOTICE = (
@@ -176,6 +186,22 @@ def queue_section(queue: dict[str, Any]) -> str:
         "so alerts beyond the budget are delayed instead of dropped. Delays are "
         "in steps; alerts still waiting at the end of the test period are "
         "unreviewed, with delays censored there.\n\n"
+    )
+    return intro + "\n".join(lines) + "\n"
+
+
+def cost_curve_section(summary: dict[str, Any]) -> str:
+    """Normalised expected cost of the threshold against the envelope."""
+    lines = ["| Quantity | Value |", "|---|---|"]
+    lines += [
+        f"| {label} | {_format_value(summary.get(key))} |"
+        for key, label in COST_CURVE_ROWS.items()
+    ]
+    intro = (
+        "Normalised expected cost (Drummond and Holte, 2006) of the test fold. "
+        "The envelope is the best threshold for each condition chosen with the "
+        "test labels, so the difference is the cost of fixing the threshold on "
+        "validation. Areas average NEC over a uniform PC(+).\n\n"
     )
     return intro + "\n".join(lines) + "\n"
 
@@ -338,6 +364,11 @@ def build_report(
         sections += [
             "## Test fraud rate estimated without labels\n",
             prior_shift_section(metrics["prior_shift"]),
+        ]
+    if "cost_curve" in metrics:
+        sections += [
+            "## Cost curves\n",
+            cost_curve_section(metrics["cost_curve"]),
         ]
     adaptation = _read_csv(run_dir / "threshold_adaptation.csv", index_col="policy")
     if adaptation is not None:

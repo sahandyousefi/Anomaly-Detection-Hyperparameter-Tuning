@@ -26,7 +26,8 @@ cap and the first-in, first-out review queue of the test alerts in
 label-free EM estimate of the test fraud rate next to the observed rate in
 ``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
 test cost of the fixed validation threshold against the Bayes rule adapted to
-that estimate,
+that estimate, the normalised expected cost of the threshold and of the
+cost-curve envelope in ``metrics.json`` (``cost_curve``),
 ``figures/`` with the test
 precision-recall curve at the chosen threshold and the test reliability
 diagram, and ``artifact/``, a
@@ -71,6 +72,11 @@ from fraud_detection.evaluation.calibration import (
     plot_reliability,
 )
 from fraud_detection.evaluation.capacity import evaluate_capacity, select_capacity
+from fraud_detection.evaluation.cost_curves import (
+    cost_curve,
+    cost_curve_summary,
+    plot_cost_curve,
+)
 from fraud_detection.evaluation.metrics import (
     OperatingPoint,
     plot_precision_recall,
@@ -133,8 +139,9 @@ class TrainingResult:
         Block bootstrap intervals of the test metrics, or ``None`` when
         ``evaluation.bootstrap_resamples`` is zero.
     figures
-        Test-fold diagnostics by file stem: ``precision_recall`` and
-        ``reliability``.
+        Test-fold diagnostics by file stem: ``precision_recall``,
+        ``reliability``, and ``cost_curve`` when the test fold has both
+        classes.
     capacity
         The validation threshold capped at ``k`` alerts per step, with ``k``
         chosen on validation under ``evaluation.review_capacity``, and the
@@ -152,6 +159,11 @@ class TrainingResult:
         validation, EM-estimated, and observed test fraud rates (see
         :mod:`fraud_detection.evaluation.threshold_adaptation`); ``None`` under
         the same condition as ``prior_shift``.
+    cost_curve
+        Normalised expected cost of the validation threshold and of the
+        lower envelope on the test fold (Drummond and Holte, 2006), at the
+        observed condition and integrated over all conditions; ``None`` when
+        the test fold lacks one of the classes.
     """
 
     model: FraudModel
@@ -169,6 +181,7 @@ class TrainingResult:
     test_scores: pd.DataFrame | None = None
     prior_shift: dict[str, Any] | None = None
     threshold_adaptation: pd.DataFrame | None = None
+    cost_curve: dict[str, float] | None = None
 
 
 def load_dataset(config: Config, synthetic_rows: int | None = None) -> pd.DataFrame:
@@ -210,15 +223,26 @@ def _fold_report(
 
 
 def _test_figures(
-    y: pd.Series, scores: Any, threshold: float, test: dict[str, float]
+    y: pd.Series,
+    scores: Any,
+    threshold: float,
+    test: dict[str, float],
+    cost_summary: dict[str, float] | None,
 ) -> dict[str, Figure]:
     point = OperatingPoint(
         threshold, test["decision_precision"], test["decision_recall"]
     )
-    return {
+    figures = {
         "precision_recall": plot_precision_recall(y, scores, point, label="test"),
         "reliability": plot_reliability({"test": (y, scores)}),
     }
+    if cost_summary is not None:
+        figures["cost_curve"] = plot_cost_curve(
+            cost_curve(y, scores, threshold),
+            cost_summary["operating_pc"],
+            label="Validation threshold",
+        )
+    return figures
 
 
 def _score_table(
@@ -371,6 +395,15 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         adaptation = threshold_adaptation(
             folds.y_validation, validation_scores, test_scores, folds.y_test, evaluation
         )
+    cost_summary = None
+    if folds.y_test.nunique() == 2:
+        cost_summary = cost_curve_summary(
+            folds.y_test,
+            test_scores,
+            choice.threshold,
+            evaluation.cost_false_negative,
+            evaluation.cost_false_positive,
+        )
     drift = drift_report(
         folds.X_validation.assign(**{SCORE_COLUMN: validation_scores}),
         folds.X_test.assign(**{SCORE_COLUMN: test_scores}),
@@ -395,13 +428,16 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         segments=segments,
         drift=drift,
         intervals=intervals,
-        figures=_test_figures(folds.y_test, test_scores, choice.threshold, test),
+        figures=_test_figures(
+            folds.y_test, test_scores, choice.threshold, test, cost_summary
+        ),
         capacity=capacity,
         test_scores=_score_table(
             split, folds.y_test, test_scores, choice.threshold, config
         ),
         prior_shift=prior_shift,
         threshold_adaptation=adaptation,
+        cost_curve=cost_summary,
     )
 
 
@@ -477,6 +513,8 @@ def save_artifacts(
         metrics["capacity"] = result.capacity
     if result.prior_shift is not None:
         metrics["prior_shift"] = result.prior_shift
+    if result.cost_curve is not None:
+        metrics["cost_curve"] = result.cost_curve
     paths["metrics"].write_text(json.dumps(_json_safe(metrics), indent=2) + "\n")
     result.splits.to_csv(paths["splits"])
     if result.test_scores is not None:

@@ -103,7 +103,10 @@ def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
     adaptation = pd.read_csv(paths["threshold_adaptation"], index_col="policy")
     pd.testing.assert_frame_equal(adaptation, result.threshold_adaptation)
     figures = sorted(f.name for f in paths["figures"].iterdir())
-    assert figures == ["precision_recall.png", "reliability.png"]
+    assert figures == ["cost_curve.png", "precision_recall.png", "reliability.png"]
+    curve = metrics["cost_curve"]
+    assert curve["threshold_nec"] == pytest.approx(result.cost_curve["threshold_nec"])
+    assert curve["envelope_nec"] <= curve["threshold_nec"]
 
     with paths["model"].open("rb") as fh:
         model = pickle.load(fh)

@@ -53,6 +53,7 @@ def test_report_covers_training_outputs(outputs: Path) -> None:
         "## Validation-to-test drift",
         "## Test fraud rate estimated without labels",
         "## Threshold adapted to the estimated fraud rate",
+        "## Cost curves",
     ):
         assert heading in report
     assert "## Label delay" not in report
@@ -120,6 +121,7 @@ def test_figure_links_are_relative_to_the_report(outputs: Path) -> None:
     assert link in report
     elsewhere = build_report(outputs / "model", link_base=outputs / "reports")
     assert "(../model/figures/reliability.png)" in elsewhere
+    assert "![Cost curves of the test fold](figures/cost_curve.png)" in report
 
 
 def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) -> None:
