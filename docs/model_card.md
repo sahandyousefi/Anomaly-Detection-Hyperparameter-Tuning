@@ -69,6 +69,35 @@ Results to be filled from a full PaySim run, with the configuration, package ver
 
 Numbers produced on synthetic data (`--synthetic-rows`, or the notebooks without the PaySim file) come from the generator in `fraud_detection.data.synthetic` and are not estimates of these quantities.
 
+## Monitoring and retraining
+
+Monitoring compares a current period with a reference period: the validation period, on which the threshold was chosen, in the training run, and a reference file of transactions in the `drift` command. The settings below are those of the `monitoring` and `evaluation` sections of `configs/default.yaml`; the definitions are in sections 9 and 11 of [methodology.md](methodology.md).
+
+### Alarms
+
+| Alarm | Statistic and default trigger | Labels needed | Evidence behind the trigger | Response |
+|---|---|---|---|---|
+| Score and feature drift | PSI over 10 reference-quantile bins, read as moderate from 0.1 and significant from 0.25; KS statistic $D$ reported alongside | No | Conventional cut-offs (Siddiqi, 2006), not a test; the validation-to-test values of every run are in `validation_test_drift.csv` | Significant score PSI: re-select the threshold or refit; significant feature PSI: check the upstream data before acting on the score |
+| Change in the per-step alert rate or mean score | Two-sided Page-Hinkley test (Page, 1954; Hinkley, 1971) with $\delta = 0.5$ and $\lambda = 5$ in reference standard deviations | No | Alarms raised inside the reference period are false by construction and are reported as such; detection of an injected shift, and the absence of an upward alarm on an unshifted log, are checked on synthetic data in the test suite | First alarm step localises the change; in the drift-triggered policy, an alarm on the mean score schedules a refit |
+| Fraud rate of the new period | EM estimate of the prior (Saerens et al., 2002) on Platt-calibrated scores, compared with the validation rate | No | The estimate and its error against the observed test rate are recorded in `metrics.json` for every run | Re-derive the cost-optimal threshold at the estimated rate (threshold adaptation) |
+| Review backlog | Backlog and review delay of the first-in, first-out queue under the configured budget | No | Simulated on the test fold when `evaluation.review_capacity` is set | A growing backlog means the threshold raises more alerts than the team can work: raise the threshold or the capacity |
+| Realised performance | Recall, precision, and cost of matured labels per window | Yes, after the label delay | Block bootstrap intervals of the test metrics give the expected sampling spread | Compare with the interval of the test fold before treating a drop as real |
+
+The label-free alarms respond to any change of the score distribution. A rise in the fraud rate moves the mean score as much as a change of the transaction mix does, so an alarm does not by itself show that the model has degraded.
+
+### Retraining policy
+
+`fraud-detection retraining` compares, over the last steps of the log, a static model, refits every $r$ steps, and refits triggered by a Page-Hinkley alarm on the mean score of the model in force. Each refit trains and validates only on labels that have matured $d$ steps before its origin. The policy is chosen by pooled misclassification cost over the horizon, with the number of refits as the tie-breaker, since each refit has an operational cost that the simulation does not price. A refitted model replaces the one in use only after `fraud-detection compare-runs` on a common test period: an exact McNemar test on the alert decisions (McNemar, 1947) and a paired block bootstrap interval of the PR-AUC difference.
+
+The cadence, label delay, and alarm settings to adopt are to be filled from a full PaySim run, together with the policy table that `fraud-detection report --retraining` renders.
+
+### Limits of the evidence
+
+- The PaySim log spans about thirty days, so the horizon holds only a few refits, and the policies share data and models, so the cost differences carry no sampling interval.
+- The fraud mechanism of PaySim does not change over the month. The simulation measures how threshold and model variance accumulate between refits, not how fast a policy adapts to new fraud patterns.
+- The Page-Hinkley defaults are set in reference standard deviations and checked on synthetic logs. Their false-alarm rate on real traffic depends on the step-to-step variability of the reference period, which is short.
+- The label delay $d$ is an assumption. Chargeback and investigation times are not recorded in PaySim.
+
 ## Ethical considerations
 
 - **False positives** delay or block legitimate payments and fall on customers who did nothing wrong. The cost ratio $c_{FN} / c_{FP} = 25$ is an assumption; it should be set from the actual review cost and loss per fraud of the operator, and the threshold re-derived.
@@ -83,14 +112,24 @@ Numbers produced on synthetic data (`--synthetic-rows`, or the notebooks without
 - The test period covers a few days and a limited number of frauds, so differences in test PR-AUC between models need confidence intervals before they are interpreted.
 - Point-in-time features require the earlier transactions of each account at scoring time. A scoring service without that history produces features that differ from training.
 - The threshold assumes the validation and test periods have similar score distributions and prevalence. Score PSI above 0.25 or a sustained change in alert rate calls for re-selecting the threshold or retraining.
-- Fraud labels are assumed known for the entire training period. Under label delay, the training window must end before the labels are complete.
+- Fraud labels are assumed known for the entire training period of a single training run. The retraining simulation and the label-delay experiment measure the effect of a delay of $d$ steps; the delay itself must be set from the operator's chargeback and investigation times.
 
 ## References
 
 Chen, T., and Guestrin, C. (2016). XGBoost: A scalable tree boosting system. *Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 785-794.
 
+Hinkley, D. V. (1971). Inference about the change-point from cumulative sum tests. *Biometrika*, 58(3), 509-523.
+
 Lopez-Rojas, E. A., Elmir, A., and Axelsson, S. (2016). PaySim: A financial mobile money simulator for fraud detection. *Proceedings of the 28th European Modeling and Simulation Symposium*, 249-255.
 
 Lundberg, S. M., and Lee, S.-I. (2017). A unified approach to interpreting model predictions. *Advances in Neural Information Processing Systems 30*.
 
+McNemar, Q. (1947). Note on the sampling error of the difference between correlated proportions or percentages. *Psychometrika*, 12(2), 153-157.
+
 Mitchell, M., Wu, S., Zaldivar, A., Barnes, P., Vasserman, L., Hutchinson, B., Spitzer, E., Raji, I. D., and Gebru, T. (2019). Model cards for model reporting. *Proceedings of the Conference on Fairness, Accountability, and Transparency*, 220-229.
+
+Page, E. S. (1954). Continuous inspection schemes. *Biometrika*, 41(1/2), 100-115.
+
+Saerens, M., Latinne, P., and Decaestecker, C. (2002). Adjusting the outputs of a classifier to new a priori probabilities: A simple procedure. *Neural Computation*, 14(1), 21-41.
+
+Siddiqi, N. (2006). *Credit Risk Scorecards: Developing and Implementing Intelligent Credit Scoring*. Wiley.
