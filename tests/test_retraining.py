@@ -10,6 +10,7 @@ from fraud_detection import cli
 from fraud_detection.config import EvaluationConfig, ResamplingConfig
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.retraining import (
+    DRIFT,
     STATIC,
     RetrainingSettings,
     retraining_origins,
@@ -58,6 +59,8 @@ def results(feature_table: pd.DataFrame) -> pd.DataFrame:
         ({"cadences": ()}, "At least one"),
         ({"cadences": (0, 18)}, "Cadence 18"),
         ({"cadences": (-24,)}, "Cadence -24"),
+        ({"drift_threshold": 0.0}, "drift_threshold"),
+        ({"drift_delta": -1.0}, "drift_delta"),
         ({"label_delay_steps": -1}, "label_delay_steps"),
     ],
 )
@@ -129,6 +132,51 @@ def test_summary_pools_the_windows(results: pd.DataFrame) -> None:
 def test_summary_without_static_policy(results: pd.DataFrame) -> None:
     summary = summarize_retraining(results[results["cadence"] != STATIC])
     assert summary["cost_vs_static"].isna().all()
+
+
+def _drift_policy(table: pd.DataFrame, delta: float, threshold: float) -> pd.DataFrame:
+    settings = RetrainingSettings(
+        horizon_steps=48,
+        window_steps=12,
+        validation_steps=24,
+        cadences=(STATIC, DRIFT),
+        drift_delta=delta,
+        drift_threshold=threshold,
+    )
+    return _simulate(table, settings)
+
+
+def test_scheduled_policies_never_alarm(results: pd.DataFrame) -> None:
+    assert not results["drift_alarm"].any()
+
+
+def test_drift_policy_without_alarm_matches_static(
+    feature_table: pd.DataFrame,
+) -> None:
+    results = _drift_policy(feature_table, delta=0.5, threshold=1e9)
+    drift = results[results["cadence"] == DRIFT].set_index("window_start")
+    static = results[results["cadence"] == STATIC].set_index("window_start")
+    assert not drift["drift_alarm"].any()
+    columns = ["model_origin", "threshold", "pr_auc", "cost", "tp", "fp", "fn"]
+    pd.testing.assert_frame_equal(drift[columns], static[columns])
+
+
+def test_drift_policy_refits_only_after_an_alarm(
+    feature_table: pd.DataFrame,
+) -> None:
+    table = feature_table.copy()
+    # Inflate amounts in the second half of the horizon to move the scores
+    late = table["step"] >= 97
+    table.loc[late, "amount"] *= 20.0
+    drift = _drift_policy(table, delta=0.0, threshold=0.5)
+    drift = drift[drift["cadence"] == DRIFT].reset_index(drop=True)
+    assert drift["drift_alarm"].any()
+    assert drift["model_origin"].nunique() > 1
+    origins = drift["model_origin"].to_numpy()
+    for i in range(1, len(drift)):
+        if origins[i] != origins[i - 1]:
+            assert drift.loc[i - 1, "drift_alarm"]
+            assert origins[i] == drift.loc[i, "window_start"]
 
 
 def test_failed_refit_keeps_the_model_in_force(feature_table: pd.DataFrame) -> None:

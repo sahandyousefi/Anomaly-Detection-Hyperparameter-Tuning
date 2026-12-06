@@ -36,6 +36,17 @@ treatment of :mod:`fraud_detection.evaluation.label_delay` applied to both
 periods. With :math:`d = 0` the labels of every step before the origin are
 known.
 
+A drift-triggered policy (cadence :data:`DRIFT`) refits only when the
+monitoring of the model in force raises an alarm. Its reference is the
+per-step mean score of the model on its own validation period; the per-step
+mean scores of the windows it has scored since its origin follow, and the
+two-sided Page-Hinkley test of
+:func:`~fraud_detection.monitoring.change_detection.detect_changes` runs on
+the concatenated series. An alarm in a window schedules a refit at the start
+of the next window, so each window is still scored by one model. The mean
+score needs no labels, so the trigger is available at scoring time, while the
+refit itself is subject to the label delay below.
+
 Per window, the table gives PR-AUC, recall, precision, and the
 misclassification cost at the model's own threshold. The summary pools the
 confusion counts over the horizon: total cost, its difference from the
@@ -62,8 +73,14 @@ from fraud_detection.evaluation.thresholds import (
     select_threshold,
 )
 from fraud_detection.models.base import FraudModel, fit_model
+from fraud_detection.monitoring.change_detection import (
+    DEFAULT_DELTA,
+    DEFAULT_THRESHOLD,
+    detect_changes,
+)
 
 STATIC = 0
+DRIFT = -1
 
 
 @dataclass(frozen=True)
@@ -79,21 +96,27 @@ class RetrainingSettings:
     validation_steps
         Length :math:`v` of the validation period before each origin.
     cadences
-        Refit intervals :math:`r` in steps; 0 is the static policy. Positive
-        cadences are multiples of ``window_steps``.
+        Refit intervals :math:`r` in steps; 0 is the static policy and -1 the
+        drift-triggered policy. Positive cadences are multiples of
+        ``window_steps``.
     min_train_steps
         Minimum length of the training period at the first origin.
     label_delay_steps
         Number of steps :math:`d` before each origin whose labels have not
         matured.
+    drift_delta, drift_threshold
+        Page-Hinkley allowance and alarm threshold of the drift-triggered
+        policy, in reference standard deviations.
     """
 
     horizon_steps: int = 144
     window_steps: int = 24
     validation_steps: int = 48
-    cadences: tuple[int, ...] = (STATIC, 24, 72)
+    cadences: tuple[int, ...] = (STATIC, 24, 72, DRIFT)
     min_train_steps: int = 24
     label_delay_steps: int = 0
+    drift_delta: float = DEFAULT_DELTA
+    drift_threshold: float = DEFAULT_THRESHOLD
 
     def __post_init__(self) -> None:
         lengths = (self.horizon_steps, self.window_steps, self.validation_steps)
@@ -101,15 +124,21 @@ class RetrainingSettings:
             raise ValueError("Horizon, window, and period lengths must be positive.")
         if self.label_delay_steps < 0:
             raise ValueError("label_delay_steps must be non-negative.")
+        if self.drift_delta < 0 or self.drift_threshold <= 0:
+            raise ValueError(
+                "drift_delta must be non-negative and drift_threshold positive."
+            )
         if self.horizon_steps % self.window_steps:
             raise ValueError("window_steps must divide horizon_steps.")
         if not self.cadences:
             raise ValueError("At least one cadence is required.")
         for cadence in self.cadences:
+            if cadence == DRIFT:
+                continue
             if cadence < 0 or cadence % self.window_steps:
                 raise ValueError(
-                    f"Cadence {cadence} is not 0 or a positive multiple of "
-                    f"window_steps ({self.window_steps})."
+                    f"Cadence {cadence} is not {DRIFT}, 0, or a positive multiple "
+                    f"of window_steps ({self.window_steps})."
                 )
 
 
@@ -117,6 +146,8 @@ class RetrainingSettings:
 class _Refit:
     model: FraudModel
     choice: ThresholdChoice
+    # Per-step mean validation score, the reference of drift monitoring
+    reference: pd.Series
 
 
 def retraining_origins(start: int, end: int, cadence: int) -> list[int]:
@@ -132,9 +163,10 @@ def retraining_origins(start: int, end: int, cadence: int) -> list[int]:
     Returns
     -------
     list of int
-        Origins in increasing order, the first being ``start``.
+        Origins in increasing order, the first being ``start``. The
+        drift-triggered policy has only ``start`` as a scheduled origin.
     """
-    if cadence == STATIC:
+    if cadence in (STATIC, DRIFT):
         return [start]
     return list(range(start, end + 1, cadence))
 
@@ -175,13 +207,32 @@ def _refit(
         params,
         seed=seed,
     )
+    validation_scores = np.asarray(model.predict_scores(folds.X_validation))
     choice = select_threshold(
-        folds.y_validation,
-        model.predict_scores(folds.X_validation),
-        evaluation,
-        split.validation["amount"],
+        folds.y_validation, validation_scores, evaluation, split.validation["amount"]
     )
-    return _Refit(model, choice)
+    reference = _step_means(validation_scores, split.validation[time_column])
+    return _Refit(model, choice, reference)
+
+
+def _step_means(scores: np.ndarray, steps: pd.Series) -> pd.Series:
+    return pd.Series(scores, name="mean_score").groupby(steps.to_numpy()).mean()
+
+
+def _drift_alarm(
+    reference: pd.Series, monitored: list[pd.Series], settings: RetrainingSettings
+) -> bool:
+    current = pd.concat(monitored) if monitored else reference.iloc[:0]
+    if current.empty or reference.empty:
+        return False
+    changes = detect_changes(
+        reference.to_frame(),
+        current.to_frame(),
+        columns=("mean_score",),
+        delta=settings.drift_delta,
+        threshold=settings.drift_threshold,
+    )
+    return bool(changes["current_alarms"].sum() > 0)
 
 
 def _score_window(
@@ -190,11 +241,12 @@ def _score_window(
     features: Sequence[str],
     target: str,
     evaluation: EvaluationConfig,
-) -> dict[str, float]:
+    time_column: str,
+) -> tuple[dict[str, float], pd.Series]:
     y = window[target].to_numpy()
     if y.size == 0:
         undefined = ("pr_auc", "recall", "precision", "normalized_cost")
-        return {
+        empty = {
             "threshold": refit.choice.threshold,
             **dict.fromkeys(undefined, np.nan),
             "cost": 0.0,
@@ -202,9 +254,10 @@ def _score_window(
             "fp": 0,
             "fn": 0,
         }
+        return empty, refit.reference.iloc[:0]
     scores = np.asarray(refit.model.predict_scores(window[list(features)]))
     report = evaluate_threshold(y, scores, refit.choice, evaluation)
-    return {
+    metrics = {
         "threshold": refit.choice.threshold,
         "pr_auc": pr_auc(y, scores) if 0 < y.sum() < len(y) else np.nan,
         "recall": report["recall"],
@@ -215,6 +268,7 @@ def _score_window(
         "fp": report["fp"],
         "fn": report["fn"],
     }
+    return metrics, _step_means(scores, window[time_column])
 
 
 def simulate_retraining(
@@ -257,8 +311,10 @@ def simulate_retraining(
     pandas.DataFrame
         One row per cadence and window with the window bounds, the origin
         and age (steps since the refit) of the model in force, the window
-        size and fraud count, the threshold, PR-AUC, recall, precision, cost,
-        normalised cost, and the confusion counts ``tp``, ``fp``, ``fn``.
+        size and fraud count, whether a drift alarm was raised in the window
+        (always false for scheduled policies), the threshold, PR-AUC, recall,
+        precision, cost, normalised cost, and the confusion counts ``tp``,
+        ``fp``, ``fn``.
 
     Raises
     ------
@@ -279,7 +335,7 @@ def simulate_retraining(
             f"before the horizon; at least {settings.min_train_steps} are required."
         )
     refits: dict[int, _Refit | None] = {}
-    scored: dict[tuple[int, int], dict[str, float]] = {}
+    scored: dict[tuple[int, int], tuple[dict[str, float], pd.Series]] = {}
 
     def refit_at(origin: int) -> _Refit | None:
         if origin not in refits:
@@ -309,16 +365,31 @@ def simulate_retraining(
     for cadence in settings.cadences:
         origins = set(retraining_origins(start, last_step, cadence))
         in_force = start
+        monitored: list[pd.Series] = []
+        alarm = False
         for window_start in range(start, last_step + 1, settings.window_steps):
-            if window_start in origins and refit_at(window_start) is not None:
+            due = alarm if cadence == DRIFT else window_start in origins
+            if due and refit_at(window_start) is not None:
                 in_force = window_start
+                monitored = []
             window_end = window_start + settings.window_steps - 1
             window = table[(steps >= window_start) & (steps <= window_end)]
             key = (in_force, window_start)
             if key not in scored:
                 scored[key] = _score_window(
-                    window, refits[in_force], features, target, evaluation
+                    window,
+                    refits[in_force],
+                    features,
+                    target,
+                    evaluation,
+                    time_column,
                 )
+            metrics, step_means = scored[key]
+            if cadence == DRIFT:
+                monitored.append(step_means)
+                # A failed refit leaves the alarm standing, so the next
+                # window retries.
+                alarm = _drift_alarm(refits[in_force].reference, monitored, settings)
             rows.append(
                 {
                     "cadence": cadence,
@@ -328,7 +399,8 @@ def simulate_retraining(
                     "model_age": window_start - in_force,
                     "test_rows": len(window),
                     "test_positives": int(window[target].sum()),
-                    **scored[key],
+                    "drift_alarm": cadence == DRIFT and alarm,
+                    **metrics,
                 }
             )
     return pd.DataFrame(rows)
@@ -372,6 +444,7 @@ def summarize_retraining(results: pd.DataFrame) -> pd.DataFrame:
 
 
 __all__ = [
+    "DRIFT",
     "STATIC",
     "RetrainingSettings",
     "retraining_origins",

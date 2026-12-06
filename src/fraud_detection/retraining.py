@@ -11,6 +11,7 @@ Usage::
     fraud-detection retraining --config configs/default.yaml
     fraud-detection retraining --cadences 0 24 48 --horizon-steps 96
     fraud-detection retraining --cadences 0 24 --label-delay 48
+    fraud-detection retraining --cadences 0 24 -1
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from fraud_detection import __version__
 from fraud_detection.config import Config, load_config, load_model_override
 from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.retraining import (
+    DRIFT,
     STATIC,
     RetrainingSettings,
     simulate_retraining,
@@ -95,6 +97,8 @@ def save_retraining(
     summary.to_csv(paths["summary"])
     paths["markdown"].write_text(
         "## Policies over the horizon\n\n"
+        f"Cadence {STATIC} is the static model; cadence {DRIFT} refits after a "
+        "Page-Hinkley alarm on the per-step mean score.\n\n"
         + markdown_table(summary)
         + "\n## Windows\n\n"
         + markdown_table(results.set_index(["cadence", "window_start"]))
@@ -133,8 +137,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         nargs="+",
         default=list(defaults.cadences),
         metavar="STEPS",
-        help=f"Refit intervals in steps, {STATIC} for a static model"
-        " (default: %(default)s).",
+        help=f"Refit intervals in steps, {STATIC} for a static model and {DRIFT}"
+        " for refits triggered by score drift (default: %(default)s).",
     )
     parser.add_argument(
         "--horizon-steps",
