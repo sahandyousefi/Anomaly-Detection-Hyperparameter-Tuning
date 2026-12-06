@@ -361,6 +361,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
     drift = drift_report(
         folds.X_validation.assign(**{SCORE_COLUMN: validation_scores}),
         folds.X_test.assign(**{SCORE_COLUMN: test_scores}),
+        n_bins=config.monitoring.psi_bins,
     )
     return TrainingResult(
         model=model,

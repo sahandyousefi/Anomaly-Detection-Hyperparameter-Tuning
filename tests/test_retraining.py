@@ -254,6 +254,7 @@ def test_cli_retraining_with_synthetic_rows(tmp_path: Path) -> None:
     raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
     raw["model"]["params"] = PARAMS
     raw["resampling"] = {"method": "class_weight", "sampling_strategy": 0.1}
+    raw["monitoring"] = {"ph_delta": 0.25, "ph_threshold": 7.0}
     config_path = tmp_path / "experiment.yaml"
     config_path.write_text(yaml.safe_dump(raw))
     out = tmp_path / "retraining"
@@ -278,6 +279,8 @@ def test_cli_retraining_with_synthetic_rows(tmp_path: Path) -> None:
             "192",
             "--label-delay",
             "24",
+            "--ph-threshold",
+            "6.0",
         ]
     )
     assert code == 0
@@ -290,3 +293,5 @@ def test_cli_retraining_with_synthetic_rows(tmp_path: Path) -> None:
     assert run["synthetic_data"] is True
     assert run["settings"]["cadences"] == [0, 96]
     assert run["settings"]["label_delay_steps"] == 24
+    assert run["settings"]["drift_delta"] == 0.25
+    assert run["settings"]["drift_threshold"] == 6.0

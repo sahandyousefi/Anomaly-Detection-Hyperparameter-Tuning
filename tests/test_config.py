@@ -4,7 +4,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from fraud_detection.config import ConfigError, config_from_dict, load_config
+from fraud_detection.config import (
+    ConfigError,
+    MonitoringConfig,
+    config_from_dict,
+    load_config,
+)
+from fraud_detection.monitoring import change_detection
+from fraud_detection.monitoring.drift import DEFAULT_BINS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "default.yaml"
@@ -119,3 +126,35 @@ def test_balance_features_can_be_disabled(raw_config: dict) -> None:
     raw = deepcopy(raw_config)
     raw["features"]["balance_features"] = False
     assert config_from_dict(raw).features.balance_features is False
+
+
+def test_monitoring_section_matches_module_defaults() -> None:
+    monitoring = load_config(DEFAULT_CONFIG).monitoring
+    assert monitoring == MonitoringConfig()
+    assert monitoring.psi_bins == DEFAULT_BINS
+    assert monitoring.ph_delta == change_detection.DEFAULT_DELTA
+    assert monitoring.ph_threshold == change_detection.DEFAULT_THRESHOLD
+
+
+def test_monitoring_section_is_optional(raw_config: dict) -> None:
+    raw = deepcopy(raw_config)
+    del raw["monitoring"]
+    assert config_from_dict(raw).monitoring == MonitoringConfig()
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "match"),
+    [
+        ("psi_bins", 1, "psi_bins"),
+        ("psi_bins", True, "psi_bins"),
+        ("ph_delta", -0.1, "ph_delta"),
+        ("ph_threshold", 0.0, "ph_threshold"),
+    ],
+)
+def test_monitoring_settings_validated(
+    raw_config: dict, key: str, value: object, match: str
+) -> None:
+    raw = deepcopy(raw_config)
+    raw["monitoring"][key] = value
+    with pytest.raises(ConfigError, match=match):
+        config_from_dict(raw)

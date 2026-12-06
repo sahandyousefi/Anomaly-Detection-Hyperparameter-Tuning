@@ -210,6 +210,29 @@ class TrackingConfig:
 
 
 @dataclass(frozen=True)
+class MonitoringConfig:
+    """Drift and change-detection settings.
+
+    ``psi_bins`` is the number of reference-quantile bins of the population
+    stability index. ``ph_delta`` and ``ph_threshold`` are the Page-Hinkley
+    allowance and alarm threshold, in reference standard deviations, used by
+    the drift command and by the drift-triggered retraining policy.
+    """
+
+    psi_bins: int = 10
+    ph_delta: float = 0.5
+    ph_threshold: float = 5.0
+
+    def __post_init__(self) -> None:
+        if isinstance(self.psi_bins, bool) or self.psi_bins < 2:
+            raise ConfigError("psi_bins must be an integer of at least 2.")
+        if self.ph_delta < 0:
+            raise ConfigError("ph_delta must be non-negative.")
+        if self.ph_threshold <= 0:
+            raise ConfigError("ph_threshold must be positive.")
+
+
+@dataclass(frozen=True)
 class Config:
     """Complete run configuration, as read by :func:`load_config`."""
 
@@ -223,6 +246,7 @@ class Config:
     evaluation: EvaluationConfig
     tuning: TuningConfig = field(default_factory=TuningConfig)
     tracking: TrackingConfig = field(default_factory=TrackingConfig)
+    monitoring: MonitoringConfig = field(default_factory=MonitoringConfig)
 
 
 def _section(raw: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -283,6 +307,7 @@ def config_from_dict(raw: Mapping[str, Any], base_dir: Path | None = None) -> Co
         evaluation=_build(EvaluationConfig, raw.get("evaluation") or {}, "evaluation"),
         tuning=_build(TuningConfig, raw.get("tuning") or {}, "tuning"),
         tracking=_build(TrackingConfig, raw.get("tracking") or {}, "tracking"),
+        monitoring=_build(MonitoringConfig, raw.get("monitoring") or {}, "monitoring"),
     )
 
 

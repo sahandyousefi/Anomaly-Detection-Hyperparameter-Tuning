@@ -31,7 +31,7 @@ import argparse
 import json
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -40,6 +40,7 @@ import pandas as pd
 from numpy.typing import ArrayLike
 from scipy import stats
 
+from fraud_detection.config import MonitoringConfig, load_config
 from fraud_detection.monitoring import change_detection
 
 if TYPE_CHECKING:
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_BINS = 10
+DEFAULT_CONFIG = Path("configs/default.yaml")
 PSI_FLOOR = 1e-4
 PSI_MODERATE = 0.1
 PSI_SIGNIFICANT = 0.25
@@ -277,19 +279,57 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--output", type=Path, default=Path("reports/drift"), help="Report directory."
     )
-    parser.add_argument("--bins", type=int, default=DEFAULT_BINS)
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=DEFAULT_CONFIG,
+        help="YAML configuration whose monitoring section sets the defaults below;"
+        " built-in defaults are used if the file does not exist"
+        " (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--bins", type=int, default=None, help="PSI bins (default: from config)."
+    )
     parser.add_argument(
         "--ph-delta",
         type=float,
-        default=change_detection.DEFAULT_DELTA,
-        help="Page-Hinkley allowance in reference standard deviations.",
+        default=None,
+        help="Page-Hinkley allowance in reference standard deviations"
+        " (default: from config).",
     )
     parser.add_argument(
         "--ph-threshold",
         type=float,
-        default=change_detection.DEFAULT_THRESHOLD,
-        help="Page-Hinkley alarm threshold in reference standard deviations.",
+        default=None,
+        help="Page-Hinkley alarm threshold in reference standard deviations"
+        " (default: from config).",
     )
+
+
+def monitoring_settings(args: argparse.Namespace) -> MonitoringConfig:
+    """Monitoring section of ``--config`` with command-line overrides applied.
+
+    Parameters
+    ----------
+    args
+        Parsed arguments with ``config``, ``bins``, ``ph_delta``, and
+        ``ph_threshold``; ``None`` keeps the configured value.
+
+    Returns
+    -------
+    MonitoringConfig
+    """
+    base = (
+        load_config(args.config).monitoring
+        if args.config.exists()
+        else MonitoringConfig()
+    )
+    overrides = {
+        "psi_bins": args.bins,
+        "ph_delta": args.ph_delta,
+        "ph_threshold": args.ph_threshold,
+    }
+    return replace(base, **{k: v for k, v in overrides.items() if v is not None})
 
 
 def run_from_args(args: argparse.Namespace) -> int:
@@ -303,19 +343,20 @@ def run_from_args(args: argparse.Namespace) -> int:
     """
     from fraud_detection.serving.artifact import load_artifact
 
+    settings = monitoring_settings(args)
     artifact = load_artifact(args.artifact)
     reference_raw = pd.read_csv(args.reference)
     current_raw = pd.read_csv(args.current)
     reference = _scored_features(artifact, reference_raw)
     current = _scored_features(artifact, current_raw)
-    table = drift_report(reference, current, n_bins=args.bins)
+    table = drift_report(reference, current, n_bins=settings.psi_bins)
     reference_steps = _step_series(artifact, reference_raw, reference)
     current_steps = _step_series(artifact, current_raw, current)
     changes = change_detection.detect_changes(
         reference_steps,
         current_steps,
-        delta=args.ph_delta,
-        threshold=args.ph_threshold,
+        delta=settings.ph_delta,
+        threshold=settings.ph_threshold,
     )
     args.output.mkdir(parents=True, exist_ok=True)
     table.to_csv(args.output / "drift.csv")
@@ -327,7 +368,9 @@ def run_from_args(args: argparse.Namespace) -> int:
     (args.output / "drift.md").write_text(
         markdown_report(table, title)
         + "\n"
-        + change_detection.markdown_section(changes, args.ph_delta, args.ph_threshold)
+        + change_detection.markdown_section(
+            changes, settings.ph_delta, settings.ph_threshold
+        )
     )
     score = table.loc[SCORE_COLUMN]
     summary = {
@@ -357,6 +400,7 @@ __all__ = [
     "drift_report",
     "drift_statistics",
     "markdown_report",
+    "monitoring_settings",
     "population_stability_index",
     "psi_status",
 ]

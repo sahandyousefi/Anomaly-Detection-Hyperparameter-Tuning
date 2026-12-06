@@ -167,6 +167,20 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         " (default: %(default)s).",
     )
     parser.add_argument(
+        "--ph-delta",
+        type=float,
+        default=None,
+        help="Page-Hinkley allowance of the drift-triggered policy"
+        " (default: monitoring.ph_delta of the config).",
+    )
+    parser.add_argument(
+        "--ph-threshold",
+        type=float,
+        default=None,
+        help="Page-Hinkley alarm threshold of the drift-triggered policy"
+        " (default: monitoring.ph_threshold of the config).",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -181,6 +195,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _override(value: float | None, configured: float) -> float:
+    return configured if value is None else value
+
+
 def run_from_args(args: argparse.Namespace) -> int:
     """Execute the ``retraining`` command from parsed arguments."""
     config = load_config(args.config)
@@ -192,6 +210,8 @@ def run_from_args(args: argparse.Namespace) -> int:
         validation_steps=args.validation_steps,
         cadences=tuple(dict.fromkeys(args.cadences)),
         label_delay_steps=args.label_delay,
+        drift_delta=_override(args.ph_delta, config.monitoring.ph_delta),
+        drift_threshold=_override(args.ph_threshold, config.monitoring.ph_threshold),
     )
     df = load_dataset(config, args.synthetic_rows)
     results = retraining_from_config(df, config, settings)

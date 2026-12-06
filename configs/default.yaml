@@ -78,3 +78,12 @@ tracking:
   experiment_name: paysim-fraud-detection
   artifact_location: null
   log_model: true
+
+# Drift monitoring for `fraud-detection drift`, the validation-to-test drift
+# written by `train`, and the drift-triggered policy of `retraining`. The
+# Page-Hinkley allowance and threshold are in reference standard deviations
+# of the per-step series.
+monitoring:
+  psi_bins: 10
+  ph_delta: 0.5
+  ph_threshold: 5.0

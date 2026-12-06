@@ -1,3 +1,4 @@
+import argparse
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -5,14 +6,21 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
 from fraud_detection import cli
-from fraud_detection.config import ModelConfig, ResamplingConfig, load_config
+from fraud_detection.config import (
+    ModelConfig,
+    MonitoringConfig,
+    ResamplingConfig,
+    load_config,
+)
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.monitoring.drift import (
     drift_report,
     drift_statistics,
     markdown_report,
+    monitoring_settings,
     population_stability_index,
     psi_status,
 )
@@ -166,3 +174,31 @@ def test_drift_command(tmp_path: Path) -> None:
     series = pd.read_csv(output / "step_series.csv")
     assert set(series["period"]) == {"reference", "current"}
     assert series.loc[series["period"] == "current", "n"].sum() == len(current)
+
+
+def _monitoring_args(config: Path, **overrides: object) -> argparse.Namespace:
+    values = {"bins": None, "ph_delta": None, "ph_threshold": None}
+    return argparse.Namespace(config=config, **{**values, **overrides})
+
+
+def test_monitoring_settings_read_from_config(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["monitoring"] = {"psi_bins": 20, "ph_threshold": 8.0}
+    path = tmp_path / "configs" / "experiment.yaml"
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump(raw))
+    settings = monitoring_settings(_monitoring_args(path))
+    assert settings == MonitoringConfig(psi_bins=20, ph_delta=0.5, ph_threshold=8.0)
+
+
+def test_monitoring_settings_overridden_by_arguments() -> None:
+    settings = monitoring_settings(
+        _monitoring_args(REPO_ROOT / "configs" / "default.yaml", bins=5, ph_delta=1.0)
+    )
+    assert (settings.psi_bins, settings.ph_delta) == (5, 1.0)
+    assert settings.ph_threshold == MonitoringConfig().ph_threshold
+
+
+def test_monitoring_settings_without_config_file(tmp_path: Path) -> None:
+    settings = monitoring_settings(_monitoring_args(tmp_path / "missing.yaml"))
+    assert settings == MonitoringConfig()
