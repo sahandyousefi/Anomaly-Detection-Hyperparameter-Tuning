@@ -53,6 +53,7 @@ def test_report_covers_training_outputs(outputs: Path) -> None:
         "## Validation-to-test drift",
         "## Test fraud rate estimated without labels",
         "## Threshold adapted to the estimated fraud rate",
+        "## Recall estimated from an audit of unflagged rows",
         "## Cost curves",
     ):
         assert heading in report

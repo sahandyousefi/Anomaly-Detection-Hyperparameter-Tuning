@@ -102,6 +102,29 @@ def test_review_capacity_defaults_to_none(raw_config: dict) -> None:
     assert config_from_dict(raw_config).evaluation.review_capacity is None
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("audit_sample_size", 1),
+        ("audit_sample_size", 50.5),
+        ("audit_sample_size", True),
+        ("audit_strata", 0),
+        ("audit_strata", 2.0),
+    ],
+)
+def test_audit_settings_validated(raw_config: dict, key: str, value: object) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"][key] = value
+    with pytest.raises(ConfigError, match=key):
+        config_from_dict(raw)
+
+
+def test_audit_can_be_disabled(raw_config: dict) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"]["audit_sample_size"] = None
+    assert config_from_dict(raw).evaluation.audit_sample_size is None
+
+
 def test_missing_section_reported(raw_config: dict) -> None:
     raw = deepcopy(raw_config)
     del raw["split"]

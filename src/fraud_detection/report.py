@@ -3,7 +3,8 @@
 Collects the files written by ``fraud-detection train`` into one document:
 provenance (data source and digest, package version, model, seed), fold
 sizes, validation and test metrics at the chosen threshold, the alert-capacity
-policy when configured, the label-free estimate of the test fraud rate, block
+policy when configured, the label-free estimate of the test fraud rate, the
+recall estimated from an audit of unflagged test rows when configured, block
 bootstrap intervals, test metrics by segment,
 validation-to-test drift, and links to the test-fold figures. Tables from
 ``fraud-detection backtest``, ``fraud-detection label-delay``, and
@@ -85,6 +86,21 @@ PRIOR_SHIFT_ROWS: dict[str, str] = {
     "observed_rate": "Observed test fraud rate",
     "mean_posterior_error": "Absolute error of the mean score",
     "em_error": "Absolute error of the EM estimate",
+}
+AUDIT_ROWS: dict[str, str] = {
+    "unflagged": "Unflagged test rows",
+    "audit_size": "Rows audited",
+    "strata": "Score strata",
+    "allocation": "Allocation",
+    "alert_frauds": "Frauds confirmed among alerts",
+    "audit_frauds": "Frauds found by the audit",
+    "missed_frauds_estimate": "Estimated missed frauds",
+    "missed_frauds_se": "Standard error of the estimate",
+    "recall_estimate": "Estimated recall",
+    "recall_lower": "Lower end of the recall interval",
+    "recall_upper": "Upper end of the recall interval",
+    "observed_missed_frauds": "Observed missed frauds",
+    "observed_recall": "Observed recall",
 }
 DRIFT_ROWS = 10
 FIGURES: dict[str, str] = {
@@ -220,6 +236,24 @@ def prior_shift_section(prior_shift: dict[str, Any]) -> str:
     note = (
         "Test scores are Platt-calibrated on the validation fold; the EM "
         f"iteration {converged} after {prior_shift.get('em_iterations')} steps.\n\n"
+    )
+    return note + "\n".join(lines) + "\n"
+
+
+def audit_section(audit: dict[str, Any]) -> str:
+    """Recall estimated from the alerts and the audit, against the observed."""
+    lines = ["| Quantity | Value |", "|---|---|"]
+    lines += [
+        f"| {label} | {_format_value(audit.get(key))} |"
+        for key, label in AUDIT_ROWS.items()
+    ]
+    note = (
+        "Only the labels of the alerts and of a stratified random sample of "
+        "the unflagged test rows enter the estimate; the missed frauds are "
+        "estimated by the Horvitz-Thompson estimator, and the interval at "
+        f"confidence {_format_value(audit.get('confidence'))} is a normal "
+        "approximation. The observed values use every test label and are "
+        "available offline only.\n\n"
     )
     return note + "\n".join(lines) + "\n"
 
@@ -407,6 +441,11 @@ def build_report(
         sections += [
             "## Test fraud rate estimated without labels\n",
             prior_shift_section(metrics["prior_shift"]),
+        ]
+    if "audit" in metrics:
+        sections += [
+            "## Recall estimated from an audit of unflagged rows\n",
+            audit_section(metrics["audit"]),
         ]
     if "cost_curve" in metrics:
         sections += [

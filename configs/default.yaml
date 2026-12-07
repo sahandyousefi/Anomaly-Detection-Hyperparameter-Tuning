@@ -59,6 +59,11 @@ evaluation:
   # Alerts the review team can work per hourly step; null disables the
   # top-k-per-step policy. The figure is an assumption, not a PaySim quantity.
   review_capacity: null
+  # Unflagged test rows audited at random to estimate recall without the
+  # labels of the other unflagged rows; null disables the audit. The size is
+  # an assumed audit budget, not a PaySim quantity.
+  audit_sample_size: 2000
+  audit_strata: 4
 
 # Optuna search for `fraud-detection tune`. Model params above are held fixed
 # unless the search space samples them; n_estimators is only an upper bound

@@ -132,7 +132,6 @@ Phase 11 measures each operational factor on its own: the change detector runs o
 
 All earlier experiments assume that every transaction eventually receives a label. In operation, labels come mostly from reviewed alerts, so frauds that the model misses are rarely observed, recall cannot be measured from reviewed cases alone, and a model retrained on reviewed cases learns from a sample selected by its predecessor. Fraudsters also adapt to the features that flag them. This phase adds design-based estimation from a random audit of unflagged traffic, a simulation of the selective-labels feedback loop, and stress tests against two simple evasion strategies.
 
-- [ ] Audit estimate in the training run: a seeded audit sample of the unflagged test rows under `evaluation.audit_sample_size`, with estimated and observed recall in `metrics.json` and the run report
 - [ ] Selective-labels feedback loop, part 1: simulate a labelling period in which only alerts and an audit sample are labelled, and refit on reviewed alerts only, on alerts plus the inverse-probability-weighted audit sample, and on all labels
 - [ ] Selective-labels feedback loop, part 2: `feedback-loop` command writing test PR-AUC, cost, and recall per treatment, with a paired bootstrap interval against the fully labelled refit
 - [ ] Evasion stress test, amount splitting: each fraudulent transfer of the test fold is split into $m$ transfers below a cap, point-in-time features are rebuilt, and recall at the validation threshold is reported per $m$
@@ -246,3 +245,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-06: `fraud-detection report --retraining`: the retraining policy table in the run report
 - [x] 2026-12-06: Model card section on monitoring and retraining: alarms, retraining policy, and the evidence each relies on
 - [x] 2026-12-07: `evaluation/audit_sampling.py`: stratified random audit of unflagged transactions, with the Horvitz-Thompson estimate of missed frauds, its design-based variance, and the implied recall interval of the alert policy
+- [x] 2026-12-07: Audit estimate in the training run: a seeded audit sample of the unflagged test rows under `evaluation.audit_sample_size`, with estimated and observed recall in `metrics.json` and the run report

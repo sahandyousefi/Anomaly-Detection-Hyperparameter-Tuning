@@ -131,6 +131,10 @@ class EvaluationConfig:
     ``review_capacity``, when set, is the number of alerts that can be reviewed
     per step; training then also evaluates the top-k-per-step policy of
     :mod:`fraud_detection.evaluation.capacity` under that budget.
+    ``audit_sample_size``, when set, is the number of unflagged test rows
+    audited at random in ``audit_strata`` score strata; training then
+    estimates the recall of the threshold from the alerts and the audit alone
+    (see :mod:`fraud_detection.evaluation.audit_sampling`).
     """
 
     threshold_strategy: ThresholdStrategy = "cost"
@@ -141,6 +145,8 @@ class EvaluationConfig:
     bootstrap_resamples: int = 0
     confidence_level: float = 0.95
     review_capacity: int | None = None
+    audit_sample_size: int | None = None
+    audit_strata: int = 4
 
     def __post_init__(self) -> None:
         if self.threshold_strategy not in get_args(ThresholdStrategy):
@@ -163,6 +169,18 @@ class EvaluationConfig:
             or self.review_capacity < 1
         ):
             raise ConfigError("review_capacity must be a positive integer or null.")
+        if self.audit_sample_size is not None and (
+            isinstance(self.audit_sample_size, bool)
+            or not isinstance(self.audit_sample_size, int)
+            or self.audit_sample_size < 2
+        ):
+            raise ConfigError("audit_sample_size must be an integer of at least 2.")
+        if (
+            isinstance(self.audit_strata, bool)
+            or not isinstance(self.audit_strata, int)
+            or self.audit_strata < 1
+        ):
+            raise ConfigError("audit_strata must be a positive integer.")
 
 
 @dataclass(frozen=True)

@@ -27,8 +27,10 @@ label-free EM estimate of the test fraud rate next to the observed rate in
 ``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
 test cost of the fixed validation threshold against the Bayes rule adapted to
 that estimate, the normalised expected cost of the threshold and of the
-cost-curve envelope in ``metrics.json`` (``cost_curve``),
-``figures/`` with the test
+cost-curve envelope in ``metrics.json`` (``cost_curve``), the recall of the
+threshold estimated from the alerts and a random audit of the unflagged test
+rows in ``metrics.json`` (``audit``, when ``evaluation.audit_sample_size`` is
+set), ``figures/`` with the test
 precision-recall curve at the chosen threshold and the test reliability
 diagram, and ``artifact/``, a
 self-contained scoring artifact with a versioned feature schema (see
@@ -57,6 +59,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
 
@@ -67,6 +70,7 @@ from fraud_detection.data.resample import ModelingFolds, prepare_modeling_folds
 from fraud_detection.data.split import TimeSplit, split_summary, time_split
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.data.versioning import data_fingerprint
+from fraud_detection.evaluation.audit_sampling import audit_report
 from fraud_detection.evaluation.calibration import (
     calibration_report,
     plot_reliability,
@@ -164,6 +168,11 @@ class TrainingResult:
         lower envelope on the test fold (Drummond and Holte, 2006), at the
         observed condition and integrated over all conditions; ``None`` when
         the test fold lacks one of the classes.
+    audit
+        Recall of the validation threshold on the test fold estimated from
+        the alerts and a stratified random audit of the unflagged rows, with
+        the observed recall; ``None`` when ``evaluation.audit_sample_size`` is
+        not set.
     """
 
     model: FraudModel
@@ -182,6 +191,7 @@ class TrainingResult:
     prior_shift: dict[str, Any] | None = None
     threshold_adaptation: pd.DataFrame | None = None
     cost_curve: dict[str, float] | None = None
+    audit: dict[str, Any] | None = None
 
 
 def load_dataset(config: Config, synthetic_rows: int | None = None) -> pd.DataFrame:
@@ -314,6 +324,27 @@ def _capacity_policy(
     }
 
 
+def _audit(
+    y_test: pd.Series, test_scores: Any, threshold: float, config: Config
+) -> dict[str, Any] | None:
+    evaluation = config.evaluation
+    if evaluation.audit_sample_size is None:
+        return None
+    scores = np.asarray(test_scores, dtype="float64")
+    # Neyman allocation reads the scores as probabilities
+    in_unit = bool(((scores >= 0) & (scores <= 1)).all())
+    return audit_report(
+        y_test.to_numpy(),
+        scores,
+        apply_threshold(scores, threshold),
+        evaluation.audit_sample_size,
+        n_strata=evaluation.audit_strata,
+        confidence=evaluation.confidence_level,
+        seed=config.seed,
+        allocation="neyman" if in_unit else "proportional",
+    )
+
+
 def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
     """Train and evaluate the configured model on a transaction log.
 
@@ -438,6 +469,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         prior_shift=prior_shift,
         threshold_adaptation=adaptation,
         cost_curve=cost_summary,
+        audit=_audit(folds.y_test, test_scores, choice.threshold, config),
     )
 
 
@@ -515,6 +547,8 @@ def save_artifacts(
         metrics["prior_shift"] = result.prior_shift
     if result.cost_curve is not None:
         metrics["cost_curve"] = result.cost_curve
+    if result.audit is not None:
+        metrics["audit"] = result.audit
     paths["metrics"].write_text(json.dumps(_json_safe(metrics), indent=2) + "\n")
     result.splits.to_csv(paths["splits"])
     if result.test_scores is not None:

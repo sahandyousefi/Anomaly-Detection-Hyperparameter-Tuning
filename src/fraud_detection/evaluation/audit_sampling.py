@@ -390,7 +390,8 @@ def audit_report(
     Returns
     -------
     dict
-        Fold and audit sizes, ``alert_frauds``, ``audit_frauds``,
+        Fold and audit sizes, the number of ``strata`` and the
+        ``allocation`` used, ``alert_frauds``, ``audit_frauds``,
         ``missed_frauds_estimate`` and its ``missed_frauds_se``,
         ``unflagged_fraud_rate``, ``recall_estimate`` with
         ``recall_lower`` and ``recall_upper``, and the
@@ -435,6 +436,7 @@ def audit_report(
         "unflagged": len(unflagged),
         "audit_size": n_audit,
         "strata": strata_used,
+        "allocation": allocation,
         "alert_frauds": alert_frauds,
         "audit_frauds": estimate.audit_frauds,
         "missed_frauds_estimate": estimate.total,

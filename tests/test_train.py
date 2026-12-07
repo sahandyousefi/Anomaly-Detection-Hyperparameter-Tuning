@@ -78,6 +78,32 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
     assert adaptation.loc["bayes_em_prior", "assumed_prior"] == pytest.approx(
         shift["em_prior"]
     )
+    # The default config audits unflagged test rows to estimate recall
+    audit = result.audit
+    assert audit["allocation"] == "neyman"
+    assert audit["observed_recall"] == pytest.approx(result.test["decision_recall"])
+    assert audit["recall_lower"] <= audit["recall_estimate"] <= audit["recall_upper"]
+
+
+def test_audit_of_a_small_sample(config_path: Path, tmp_path: Path) -> None:
+    raw = yaml.safe_load(config_path.read_text())
+    raw["evaluation"]["audit_sample_size"] = 40
+    raw["evaluation"]["audit_strata"] = 2
+    path = tmp_path / "audit.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    config = load_config(path)
+    df = generate_paysim_like(n_rows=4_000, fraud_rate=0.02, n_steps=100, seed=5)
+    result = run_training(df, config)
+    assert result.audit["audit_size"] == 40
+    assert result.audit["strata"] == 2
+    assert result.audit["audit_frauds"] <= result.audit["observed_missed_frauds"]
+    paths = save_artifacts(result, config, tmp_path / "out", synthetic=True)
+    metrics = json.loads(paths["metrics"].read_text())
+    assert metrics["audit"]["audit_size"] == 40
+
+    raw["evaluation"]["audit_sample_size"] = None
+    path.write_text(yaml.safe_dump(raw))
+    assert run_training(df, load_config(path)).audit is None
 
 
 def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
