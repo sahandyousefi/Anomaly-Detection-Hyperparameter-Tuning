@@ -28,6 +28,12 @@ rows of the labelling period:
     every row with its true label, the reference that an operating system
     cannot observe.
 
+The difference of each treatment from ``full_labels`` on the test fold is
+reported with a paired block bootstrap over steps, both for PR-AUC and for the
+total misclassification cost
+:math:`C = \sum_i c_{FN} \, y_i (1 - \hat{y}_i) + c_{FP} (1 - y_i) \, \hat{y}_i`
+at each refit's own threshold.
+
 All treatments use the same model family, hyperparameters, and seed, and are
 trained without rebalancing so that the design weights are the only row
 weights. The validation and test folds keep their full labels: each refit
@@ -65,12 +71,14 @@ from fraud_detection.evaluation.audit_sampling import (
     draw_audit_sample,
     score_strata,
 )
+from fraud_detection.evaluation.cost_sensitive import paired_cost_difference
 from fraud_detection.evaluation.metrics import pr_auc
 from fraud_detection.evaluation.thresholds import (
     apply_threshold,
     evaluate_threshold,
     select_threshold,
 )
+from fraud_detection.evaluation.uncertainty import paired_pr_auc_difference
 from fraud_detection.models.base import FraudModel, fit_model
 
 TREATMENTS: tuple[str, ...] = (
@@ -79,6 +87,7 @@ TREATMENTS: tuple[str, ...] = (
     "reviewed_plus_audit",
     "full_labels",
 )
+REFERENCE = "full_labels"
 DEFAULT_AUDIT_SIZE = 500
 
 
@@ -403,3 +412,112 @@ def compare_selective_labels(
     table = pd.DataFrame.from_dict(rows, orient="index")
     table.index.name = "treatment"
     return SelectiveLabelsResult(labelling, table, test_scores)
+
+
+def unit_row_costs(
+    y_true: np.ndarray, decisions: np.ndarray, c_fp: float, c_fn: float
+) -> np.ndarray:
+    """Misclassification cost of each row under unit costs.
+
+    Parameters
+    ----------
+    y_true
+        Binary labels.
+    decisions
+        Binary decisions, 1 meaning flagged.
+    c_fp, c_fn
+        Cost of a false alert and of a missed fraud.
+
+    Returns
+    -------
+    numpy.ndarray
+        Per-row cost, summing to the cost of the decision rule.
+    """
+    y = np.asarray(y_true).astype(bool)
+    flagged = np.asarray(decisions).astype(bool)
+    if y.shape != flagged.shape:
+        raise ValueError("Labels and decisions must have equal length.")
+    return c_fn * (y & ~flagged) + c_fp * (~y & flagged)
+
+
+def paired_differences(
+    result: SelectiveLabelsResult,
+    y_test: pd.Series,
+    blocks: pd.Series,
+    evaluation: EvaluationConfig,
+    n_resamples: int | None = None,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """Test differences of each treatment from the fully labelled refit.
+
+    Parameters
+    ----------
+    result
+        Output of :func:`compare_selective_labels`.
+    y_test
+        Labels of the test fold.
+    blocks
+        Resampling unit of each test row, typically ``step``.
+    evaluation
+        Unit costs, confidence level, and the default number of resamples.
+    n_resamples
+        Bootstrap replicates; ``evaluation.bootstrap_resamples`` when omitted.
+    seed
+        Seed of the resampling generator, shared by every comparison.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per treatment other than :data:`REFERENCE`, with the PR-AUC
+        and cost differences (treatment minus reference), their intervals,
+        the share of replicates in which the treatment ranks no better, and
+        the share in which its cost is not lower.
+    """
+    replicates = evaluation.bootstrap_resamples if n_resamples is None else n_resamples
+    if replicates < 1:
+        raise ValueError("Paired differences need at least one resample.")
+    y = y_test.to_numpy()
+    c_fp, c_fn = evaluation.cost_false_positive, evaluation.cost_false_negative
+    thresholds = result.table["threshold"]
+
+    def costs(treatment: str) -> np.ndarray:
+        scores = result.test_scores[treatment]
+        decisions = apply_threshold(scores, float(thresholds[treatment]))
+        return unit_row_costs(y, decisions, c_fp, c_fn)
+
+    reference_scores = result.test_scores[REFERENCE]
+    reference_costs = costs(REFERENCE)
+    rows: dict[str, dict[str, float]] = {}
+    for treatment in TREATMENTS:
+        if treatment == REFERENCE:
+            continue
+        ranking = paired_pr_auc_difference(
+            y,
+            result.test_scores[treatment],
+            reference_scores,
+            blocks,
+            replicates,
+            evaluation.confidence_level,
+            seed,
+        )
+        cost, not_lower = paired_cost_difference(
+            costs(treatment),
+            reference_costs,
+            blocks,
+            replicates,
+            evaluation.confidence_level,
+            seed,
+        )
+        rows[treatment] = {
+            "pr_auc_difference": ranking.interval.estimate,
+            "pr_auc_lower": ranking.interval.lower,
+            "pr_auc_upper": ranking.interval.upper,
+            "share_pr_auc_not_better": ranking.share_not_positive,
+            "cost_difference": cost.estimate,
+            "cost_lower": cost.lower,
+            "cost_upper": cost.upper,
+            "share_cost_not_lower": not_lower,
+        }
+    table = pd.DataFrame.from_dict(rows, orient="index")
+    table.index.name = "treatment"
+    return table

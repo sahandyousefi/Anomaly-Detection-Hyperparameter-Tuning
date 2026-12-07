@@ -171,6 +171,7 @@ fraud-detection backtest --windows 4 --test-steps 48 --output artifacts/backtest
 fraud-detection label-delay --delays 0 24 48 96 --treatment drop --output artifacts/label_delay
 fraud-detection retraining --cadences 0 24 72 -1 --horizon-steps 144 --output artifacts/retraining
 fraud-detection cost-weighting --clip-quantile 0.99 --output artifacts/cost_weighting
+fraud-detection feedback-loop --labelling-share 0.4 --output artifacts/feedback_loop
 fraud-detection compare-runs --champion artifacts/model --challenger artifacts/model_tuned
 fraud-detection report --run artifacts/model --backtest artifacts/backtest \
     --label-delay artifacts/label_delay \
@@ -233,7 +234,8 @@ Notebooks 01 and 02 run on the PaySim file when it is present and on synthetic d
 |-- src/fraud_detection/
 |   |-- cli.py                  fraud-detection console script
 |   |-- train.py, tune.py, evaluate.py, report.py
-|   |-- backtest.py, label_delay.py, retraining.py, cost_weighting.py, compare_runs.py
+|   |-- backtest.py, label_delay.py, retraining.py, cost_weighting.py, compare_runs.py,
+|   |   feedback_loop.py
 |   |-- data/                   loading, split, resampling, cost weights, synthetic data,
 |   |                           pinning
 |   |-- features/               row-level, point-in-time, network, and history features

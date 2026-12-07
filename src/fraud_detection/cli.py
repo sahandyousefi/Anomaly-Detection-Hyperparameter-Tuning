@@ -12,6 +12,7 @@ from fraud_detection import (
     compare_runs,
     cost_weighting,
     evaluate,
+    feedback_loop,
     label_delay,
     report,
     retraining,
@@ -77,6 +78,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cost_weighting.add_arguments(cost_parser)
     cost_parser.set_defaults(handler=cost_weighting.run_from_args)
+
+    feedback_parser = commands.add_parser(
+        "feedback-loop",
+        help="Refit on reviewed, audited, and full labels of a labelling period.",
+    )
+    feedback_loop.add_arguments(feedback_parser)
+    feedback_parser.set_defaults(handler=feedback_loop.run_from_args)
 
     retraining_parser = commands.add_parser(
         "retraining",

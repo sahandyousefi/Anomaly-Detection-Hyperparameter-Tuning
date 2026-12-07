@@ -1,19 +1,29 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
+from fraud_detection import cli
 from fraud_detection.config import EvaluationConfig, SplitConfig
 from fraud_detection.data.split import time_split
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.selective_labels import (
+    REFERENCE,
     TREATMENTS,
     compare_selective_labels,
     labelling_cutoff,
+    paired_differences,
     simulate_labelling,
     treatment_rows,
+    unit_row_costs,
 )
 from fraud_detection.features.build import build_features, feature_columns
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 PARAMS = {"n_estimators": 40, "max_depth": 3, "n_jobs": 1}
 EVALUATION = EvaluationConfig(
     cost_false_negative=25.0, audit_sample_size=300, audit_strata=3
@@ -124,3 +134,59 @@ def test_simulation_is_reproducible(split, labelling):
     )
     np.testing.assert_array_equal(again.audited, labelling.audited)
     np.testing.assert_array_equal(again.alerted, labelling.alerted)
+
+
+def test_unit_row_costs_sum_to_the_rule_cost():
+    y = np.array([1, 1, 0, 0])
+    flagged = np.array([1, 0, 1, 0])
+    np.testing.assert_allclose(unit_row_costs(y, flagged, 1.0, 25.0), [0, 25, 1, 0])
+    with pytest.raises(ValueError, match="equal length"):
+        unit_row_costs(y, flagged[:2], 1.0, 25.0)
+
+
+def test_paired_differences_against_full_labels(split):
+    evaluation = replace(EVALUATION, bootstrap_resamples=60)
+    result = compare_selective_labels(
+        split, feature_columns(), "isFraud", evaluation, params=PARAMS, seed=2
+    )
+    table = paired_differences(
+        result, split.test["isFraud"], split.test["step"], evaluation, seed=3
+    )
+    assert list(table.index) == [t for t in TREATMENTS if t != REFERENCE]
+    pr_auc = result.table["pr_auc"]
+    for treatment in table.index:
+        row = table.loc[treatment]
+        assert row["pr_auc_difference"] == pytest.approx(
+            pr_auc[treatment] - pr_auc[REFERENCE], abs=1e-9
+        )
+        assert row["cost_difference"] == pytest.approx(
+            result.table.loc[treatment, "cost"] - result.table.loc[REFERENCE, "cost"]
+        )
+        assert row["pr_auc_lower"] <= row["pr_auc_upper"]
+        assert row["cost_lower"] <= row["cost_upper"]
+    with pytest.raises(ValueError, match="at least one"):
+        paired_differences(
+            result, split.test["isFraud"], split.test["step"], EVALUATION
+        )
+
+
+def test_cli_writes_outputs(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    raw["evaluation"]["bootstrap_resamples"] = 30
+    raw["evaluation"]["audit_sample_size"] = 200
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "feedback"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    assert cli.main(["feedback-loop", *args]) == 0
+    run = json.loads((out / "feedback_loop_run.json").read_text())
+    assert run["synthetic_data"] is True
+    assert run["labelling_period"]["audited"] == 200
+    table = pd.read_csv(out / "feedback_loop.csv", index_col="treatment")
+    assert list(table.index) == list(TREATMENTS)
+    differences = pd.read_csv(
+        out / "feedback_loop_differences.csv", index_col="treatment"
+    )
+    assert REFERENCE not in differences.index
+    assert (out / "feedback_loop.md").read_text().startswith("| treatment |")
