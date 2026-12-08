@@ -30,7 +30,9 @@ that estimate, the normalised expected cost of the threshold and of the
 cost-curve envelope in ``metrics.json`` (``cost_curve``), the recall of the
 threshold estimated from the alerts and a random audit of the unflagged test
 rows in ``metrics.json`` (``audit``, when ``evaluation.audit_sample_size`` is
-set), ``figures/`` with the test
+set), detection per fraud event (a transfer and its cash-out) with the share
+of the stolen amount caught in ``metrics.json`` (``event_level``),
+``figures/`` with the test
 precision-recall curve at the chosen threshold and the test reliability
 diagram, and ``artifact/``, a
 self-contained scoring artifact with a versioned feature schema (see
@@ -81,6 +83,7 @@ from fraud_detection.evaluation.cost_curves import (
     cost_curve_summary,
     plot_cost_curve,
 )
+from fraud_detection.evaluation.events import event_report, fraud_events
 from fraud_detection.evaluation.metrics import (
     OperatingPoint,
     plot_precision_recall,
@@ -173,6 +176,10 @@ class TrainingResult:
         the alerts and a stratified random audit of the unflagged rows, with
         the observed recall; ``None`` when ``evaluation.audit_sample_size`` is
         not set.
+    event_level
+        Detection per fraud event on the test fold at the validation
+        threshold (see :mod:`fraud_detection.evaluation.events`); ``None``
+        when the test fold holds no fraud.
     """
 
     model: FraudModel
@@ -192,6 +199,7 @@ class TrainingResult:
     threshold_adaptation: pd.DataFrame | None = None
     cost_curve: dict[str, float] | None = None
     audit: dict[str, Any] | None = None
+    event_level: dict[str, Any] | None = None
 
 
 def load_dataset(config: Config, synthetic_rows: int | None = None) -> pd.DataFrame:
@@ -345,6 +353,22 @@ def _audit(
     )
 
 
+def _event_level(
+    test: pd.DataFrame, test_scores: Any, threshold: float, config: Config
+) -> dict[str, Any] | None:
+    target = config.data.target
+    if not test[target].any():
+        return None
+    # Both hops of an event share a step, so pairing within the fold is complete
+    events = fraud_events(test, target, config.data.time_column)
+    return event_report(
+        events.to_numpy(),
+        apply_threshold(test_scores, threshold),
+        test["type"].astype(str).to_numpy(),
+        test["amount"].to_numpy(),
+    )
+
+
 def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
     """Train and evaluate the configured model on a transaction log.
 
@@ -470,6 +494,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         threshold_adaptation=adaptation,
         cost_curve=cost_summary,
         audit=_audit(folds.y_test, test_scores, choice.threshold, config),
+        event_level=_event_level(split.test, test_scores, choice.threshold, config),
     )
 
 
@@ -549,6 +574,8 @@ def save_artifacts(
         metrics["cost_curve"] = result.cost_curve
     if result.audit is not None:
         metrics["audit"] = result.audit
+    if result.event_level is not None:
+        metrics["event_level"] = result.event_level
     paths["metrics"].write_text(json.dumps(_json_safe(metrics), indent=2) + "\n")
     result.splits.to_csv(paths["splits"])
     if result.test_scores is not None:

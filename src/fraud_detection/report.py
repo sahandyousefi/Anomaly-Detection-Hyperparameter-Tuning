@@ -4,8 +4,8 @@ Collects the files written by ``fraud-detection train`` into one document:
 provenance (data source and digest, package version, model, seed), fold
 sizes, validation and test metrics at the chosen threshold, the alert-capacity
 policy when configured, the label-free estimate of the test fraud rate, the
-recall estimated from an audit of unflagged test rows when configured, block
-bootstrap intervals, test metrics by segment,
+recall estimated from an audit of unflagged test rows when configured,
+detection per fraud event, block bootstrap intervals, test metrics by segment,
 validation-to-test drift, and links to the test-fold figures. Tables from
 ``fraud-detection backtest``, ``fraud-detection label-delay``, and
 ``fraud-detection retraining`` are appended when their output directories are
@@ -86,6 +86,16 @@ PRIOR_SHIFT_ROWS: dict[str, str] = {
     "observed_rate": "Observed test fraud rate",
     "mean_posterior_error": "Absolute error of the mean score",
     "em_error": "Absolute error of the EM estimate",
+}
+EVENT_ROWS: dict[str, str] = {
+    "events": "Fraud events in the test fold",
+    "detected_events": "Events detected",
+    "event_recall": "Event recall",
+    "transfer_recall": "Share of events flagged on the transfer",
+    "cash_out_recall": "Share of events flagged on the cash-out",
+    "fraud_amount": "Stolen amount",
+    "amount_recall": "Share of the stolen amount in detected events",
+    "alerts_per_detected_event": "Fraud alerts per detected event",
 }
 AUDIT_ROWS: dict[str, str] = {
     "unflagged": "Unflagged test rows",
@@ -254,6 +264,22 @@ def audit_section(audit: dict[str, Any]) -> str:
         f"confidence {_format_value(audit.get('confidence'))} is a normal "
         "approximation. The observed values use every test label and are "
         "available offline only.\n\n"
+    )
+    return note + "\n".join(lines) + "\n"
+
+
+def event_section(event_level: dict[str, Any]) -> str:
+    """Detection, stolen amount, and alert load per fraud event."""
+    lines = ["| Quantity | Value |", "|---|---|"]
+    lines += [
+        f"| {label} | {_format_value(event_level.get(key))} |"
+        for key, label in EVENT_ROWS.items()
+    ]
+    note = (
+        "A fraud event is a transfer and the cash-out of its receiving account "
+        "in the same step; it counts as detected when either row is flagged at "
+        "the validation threshold. The stolen amount of an event is the amount "
+        "of its transfer.\n\n"
     )
     return note + "\n".join(lines) + "\n"
 
@@ -446,6 +472,11 @@ def build_report(
         sections += [
             "## Recall estimated from an audit of unflagged rows\n",
             audit_section(metrics["audit"]),
+        ]
+    if "event_level" in metrics:
+        sections += [
+            "## Detection per fraud event\n",
+            event_section(metrics["event_level"]),
         ]
     if "cost_curve" in metrics:
         sections += [

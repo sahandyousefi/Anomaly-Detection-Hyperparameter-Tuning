@@ -83,6 +83,13 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
     assert audit["allocation"] == "neyman"
     assert audit["observed_recall"] == pytest.approx(result.test["decision_recall"])
     assert audit["recall_lower"] <= audit["recall_estimate"] <= audit["recall_upper"]
+    # Synthetic events have two rows, so event recall lies between row recall
+    # and twice row recall
+    events = result.event_level
+    row_recall = result.test["decision_recall"]
+    assert events["events"] == result.splits.loc["test", "positives"] // 2
+    assert row_recall <= events["event_recall"] <= min(1.0, 2 * row_recall)
+    assert 0 <= events["amount_recall"] <= 1
 
 
 def test_audit_of_a_small_sample(config_path: Path, tmp_path: Path) -> None:

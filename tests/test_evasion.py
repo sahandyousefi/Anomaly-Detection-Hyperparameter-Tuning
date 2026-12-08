@@ -11,15 +11,13 @@ from fraud_detection.config import FeaturesConfig, SplitConfig, load_config
 from fraud_detection.data.split import compute_step_boundaries
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.evasion import (
-    NO_EVENT,
     delay_cash_outs,
-    event_detection,
-    fraud_events,
     fraud_transfers_in,
     paired_cash_outs,
     split_transfers,
     unchanged,
 )
+from fraud_detection.evaluation.events import NO_EVENT, event_detection, fraud_events
 from fraud_detection.evasion import evasion_from_config
 from fraud_detection.features.build import build_features, feature_columns
 

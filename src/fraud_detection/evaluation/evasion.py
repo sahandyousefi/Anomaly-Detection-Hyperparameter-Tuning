@@ -32,11 +32,12 @@ Delayed cash-out
 
 Both strategies are evaluated per fraud event, defined as a fraudulent
 transfer together with the cash-out of its receiving account in the same step
-of the unedited log (:func:`fraud_events`): an event is detected when at least
-one of its rows in the test fold is flagged. Splitting changes the number of
-fraudulent rows, so row-level recall is not comparable across its settings.
-The stress tests assume that the rest of the traffic does not react to the
-evasion and that the victim's balance and the stolen amount are unchanged.
+of the unedited log (:mod:`fraud_detection.evaluation.events`): an event is
+detected when at least one of its rows in the test fold is flagged. Splitting
+changes the number of fraudulent rows, so row-level recall is not comparable
+across its settings. The stress tests assume that the rest of the traffic
+does not react to the evasion and that the victim's balance and the stolen
+amount are unchanged.
 """
 
 from __future__ import annotations
@@ -50,13 +51,15 @@ import numpy as np
 import pandas as pd
 
 from fraud_detection.data.split import StepBoundaries
+from fraud_detection.evaluation.events import (
+    CASH_OUT,
+    TRANSFER,
+    event_detection,
+    fraud_events,
+)
 from fraud_detection.evaluation.metrics import pr_auc
 from fraud_detection.evaluation.thresholds import apply_threshold
 from fraud_detection.models.base import FraudModel
-
-TRANSFER = "TRANSFER"
-CASH_OUT = "CASH_OUT"
-NO_EVENT = -1
 
 _ORIG_BALANCES = ("oldbalanceOrg", "newbalanceOrig")
 _DEST_BALANCES = ("oldbalanceDest", "newbalanceDest")
@@ -83,65 +86,6 @@ class PerturbedLog:
 def unchanged(df: pd.DataFrame) -> PerturbedLog:
     """Wrap an unedited log, used as the reference setting."""
     return PerturbedLog(df.reset_index(drop=True), df.index.copy())
-
-
-def fraud_events(
-    df: pd.DataFrame, target: str = "isFraud", time_column: str = "step"
-) -> pd.Series:
-    """Fraud event of every row.
-
-    A fraudulent transfer and a fraudulent cash-out form one event when the
-    receiving account of the transfer is the originator of the cash-out and
-    both happen in the same step. When several transfers and cash-outs share
-    an account and a step, they are paired in row order. Every other
-    fraudulent row is an event of its own.
-
-    Parameters
-    ----------
-    df
-        Transactions in PaySim layout.
-    target
-        Binary label column.
-    time_column
-        Step column.
-
-    Returns
-    -------
-    pandas.Series
-        Integer event id aligned with ``df.index``, :data:`NO_EVENT` for
-        legitimate rows. Ids are assigned in row order of the events' first
-        rows.
-    """
-    fraud = df[target].to_numpy() == 1
-    types = df["type"].astype(str).to_numpy()
-    positions = np.arange(len(df))
-    transfers = pd.DataFrame(
-        {
-            "transfer": positions[fraud & (types == TRANSFER)],
-            "step": df[time_column].to_numpy()[fraud & (types == TRANSFER)],
-            "account": df["nameDest"].to_numpy()[fraud & (types == TRANSFER)],
-        }
-    )
-    cash_outs = pd.DataFrame(
-        {
-            "cash_out": positions[fraud & (types == CASH_OUT)],
-            "step": df[time_column].to_numpy()[fraud & (types == CASH_OUT)],
-            "account": df["nameOrig"].to_numpy()[fraud & (types == CASH_OUT)],
-        }
-    )
-    keys = ["step", "account"]
-    transfers["k"] = transfers.groupby(keys).cumcount()
-    cash_outs["k"] = cash_outs.groupby(keys).cumcount()
-    pairs = transfers.merge(cash_outs, on=[*keys, "k"])
-
-    # Each event takes the position of its first row; a cash-out joins its transfer
-    anchor = positions.copy()
-    anchor[pairs["cash_out"].to_numpy()] = pairs["transfer"].to_numpy()
-    anchors = anchor[fraud]
-    _, event = np.unique(anchors, return_inverse=True)
-    events = np.full(len(df), NO_EVENT, dtype="int64")
-    events[fraud] = event
-    return pd.Series(events, index=df.index, name="event")
 
 
 def _part_counts(amounts: np.ndarray, n_parts: int, cap: float | None) -> np.ndarray:
@@ -293,51 +237,6 @@ def fraud_transfers_in(
         & (steps <= bounds.test_end)
     )
     return df.index[mask]
-
-
-def event_detection(
-    events: np.ndarray, decisions: np.ndarray, types: np.ndarray
-) -> dict[str, float]:
-    """Share of fraud events detected, overall and by hop.
-
-    Parameters
-    ----------
-    events
-        Event id of each row, :data:`NO_EVENT` for legitimate rows.
-    decisions
-        Binary decisions, 1 meaning flagged.
-    types
-        Transaction type of each row.
-
-    Returns
-    -------
-    dict
-        ``events``; ``event_recall``, the share of events with at least one
-        flagged row; ``transfer_recall`` and ``cash_out_recall``, the same
-        share among events with a transfer and with a cash-out in the rows
-        given. Shares are NaN when their denominator is zero.
-    """
-    frame = pd.DataFrame(
-        {
-            "event": events,
-            "flagged": np.asarray(decisions).astype(bool),
-            "transfer": types == TRANSFER,
-            "cash_out": types == CASH_OUT,
-        }
-    )
-    frame = frame[frame["event"] != NO_EVENT]
-    any_flag = frame.groupby("event")["flagged"].any()
-
-    def hop_recall(hop: str) -> float:
-        flags = frame[frame[hop]].groupby("event")["flagged"].any()
-        return float(flags.mean()) if len(flags) else math.nan
-
-    return {
-        "events": len(any_flag),
-        "event_recall": float(any_flag.mean()) if len(any_flag) else math.nan,
-        "transfer_recall": hop_recall("transfer"),
-        "cash_out_recall": hop_recall("cash_out"),
-    }
 
 
 def evaluate_perturbations(
