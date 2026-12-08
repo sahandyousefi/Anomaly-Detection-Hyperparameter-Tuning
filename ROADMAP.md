@@ -36,6 +36,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |-- cost_weighting.py          # config-driven cost-weighted training experiment
 |   |-- compare_runs.py            # champion-challenger comparison of two runs
 |   |-- feedback_loop.py           # config-driven selective-labels experiment
+|   |-- evasion.py                 # config-driven evasion stress tests
 |   |-- report.py                  # Markdown report of a training run
 |   |-- data/                      # load.py, split.py, resample.py, synthetic.py,
 |   |                              # versioning.py, cost_weights.py
@@ -51,7 +52,8 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |                              # cost_sensitive.py, champion_challenger.py,
 |   |                              # threshold_adaptation.py, retraining.py,
 |   |                              # review_queue.py, cost_curves.py,
-|   |                              # audit_sampling.py, selective_labels.py
+|   |                              # audit_sampling.py, selective_labels.py,
+|   |                              # evasion.py
 |   |-- explain/                   # shap_analysis.py, local_explanations.py,
 |   |                              # reason_codes.py, importance_comparison.py,
 |   |                              # stability.py
@@ -133,7 +135,6 @@ Phase 11 measures each operational factor on its own: the change detector runs o
 
 All earlier experiments assume that every transaction eventually receives a label. In operation, labels come mostly from reviewed alerts, so frauds that the model misses are rarely observed, recall cannot be measured from reviewed cases alone, and a model retrained on reviewed cases learns from a sample selected by its predecessor. Fraudsters also adapt to the features that flag them. This phase adds design-based estimation from a random audit of unflagged traffic, a simulation of the selective-labels feedback loop, and stress tests against two simple evasion strategies.
 
-- [ ] Evasion stress test, amount splitting: each fraudulent transfer of the test fold is split into $m$ transfers below a cap, point-in-time features are rebuilt, and recall at the validation threshold is reported per $m$
 - [ ] Evasion stress test, delayed cash-out: the cash-out of each transfer-then-cash-out pair is delayed by $d$ steps, and recall at the validation threshold is reported per $d$
 - [ ] `docs/methodology.md` and model card sections on audit sampling, selective labels, and the evasion results, with their assumptions
 
@@ -247,3 +248,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-07: Audit estimate in the training run: a seeded audit sample of the unflagged test rows under `evaluation.audit_sample_size`, with estimated and observed recall in `metrics.json` and the run report
 - [x] 2026-12-07: Selective-labels feedback loop, part 1: `evaluation/selective_labels.py` simulates a labelling period in which only alerts and an audit sample are labelled, and refits on reviewed alerts only, on all rows with unreviewed rows taken as legitimate, on alerts plus the inverse-probability-weighted audit sample, and on all labels
 - [x] 2026-12-07: Selective-labels feedback loop, part 2: `feedback-loop` command writing test PR-AUC, cost, and recall per treatment, with a paired bootstrap interval against the fully labelled refit
+- [x] 2026-12-08: Evasion stress test, amount splitting: each fraudulent transfer of the test fold is split into $m$ transfers below a cap, point-in-time features are rebuilt, and recall at the validation threshold is reported per $m$

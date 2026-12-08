@@ -42,7 +42,7 @@ endif
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-all data data-verify train train-tuned tune evaluate backtest \
-	label-delay retraining cost-weighting feedback-loop compare-runs report score test \
+	label-delay retraining cost-weighting feedback-loop evasion compare-runs report score test \
 	lint format check smoke serve docker-build docker-up clean
 
 help:  ## List the available targets
@@ -95,6 +95,9 @@ cost-weighting: $(DATA_DEP)  ## Amount-weighted training against threshold-only 
 
 feedback-loop: $(DATA_DEP)  ## Refits on selectively labelled data against full labels
 	$(CLI) feedback-loop --config $(CONFIG) --output $(ARTIFACTS)/feedback_loop $(DATA_ARGS)
+
+evasion: $(DATA_DEP)  ## Test-fold recall after fraudulent transfers are split into parts
+	$(CLI) evasion --config $(CONFIG) --output $(ARTIFACTS)/evasion $(DATA_ARGS)
 
 compare-runs:  ## Champion-challenger test of ARTIFACTS/model against model_tuned
 	@test -f $(ARTIFACTS)/model_tuned/test_scores.csv || { echo "Run make train-tuned first"; exit 1; }

@@ -1,0 +1,169 @@
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+
+from fraud_detection import cli
+from fraud_detection.config import SplitConfig
+from fraud_detection.data.split import compute_step_boundaries
+from fraud_detection.data.synthetic import generate_paysim_like
+from fraud_detection.evaluation.evasion import (
+    NO_EVENT,
+    event_detection,
+    fraud_events,
+    fraud_transfers_in,
+    split_transfers,
+    unchanged,
+)
+from fraud_detection.features.build import build_features, feature_columns
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PARAMS = {"n_estimators": 40, "max_depth": 3, "n_jobs": 1}
+
+
+@pytest.fixture(scope="module")
+def log() -> pd.DataFrame:
+    return generate_paysim_like(n_rows=4_000, fraud_rate=0.02, n_steps=60, seed=5)
+
+
+def _row(**overrides) -> dict:
+    row = {
+        "step": 1,
+        "type": "TRANSFER",
+        "amount": 100.0,
+        "nameOrig": "C1",
+        "oldbalanceOrg": 100.0,
+        "newbalanceOrig": 0.0,
+        "nameDest": "C2",
+        "oldbalanceDest": 0.0,
+        "newbalanceDest": 0.0,
+        "isFraud": 1,
+        "isFlaggedFraud": 0,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_events_pair_transfers_with_same_step_cash_outs():
+    df = pd.DataFrame(
+        [
+            _row(),
+            _row(type="CASH_OUT", nameOrig="C2", nameDest="C9"),
+            _row(step=2, nameOrig="C3", nameDest="C4"),
+            _row(step=3, type="CASH_OUT", nameOrig="C4", nameDest="C9"),
+            _row(type="PAYMENT", nameDest="M1", isFraud=0),
+        ],
+        index=[10, 11, 12, 13, 14],
+    )
+    events = fraud_events(df)
+    assert events[10] == events[11]
+    # The cash-out of C4 is one step later, so it is an event of its own
+    assert events[12] != events[13]
+    assert events[14] == NO_EVENT
+    assert sorted(events[events != NO_EVENT].unique()) == [0, 1, 2]
+
+
+def test_synthetic_events_hold_one_transfer_and_one_cash_out(log):
+    events = fraud_events(log)
+    fraud = log[log["isFraud"] == 1]
+    counts = pd.crosstab(events[fraud.index], fraud["type"])
+    assert list(counts.columns) == ["CASH_OUT", "TRANSFER"]
+    assert (counts == 1).all().all()
+    assert len(counts) == int(log["isFraud"].sum()) // 2
+
+
+def test_split_preserves_amount_and_chains_balances():
+    df = pd.DataFrame(
+        [
+            _row(amount=1000.0, oldbalanceOrg=1500.0, newbalanceOrig=500.0),
+            _row(type="PAYMENT", nameDest="M1", isFraud=0, amount=7.0),
+        ]
+    )
+    perturbed = split_transfers(df, [0], 3)
+    parts = perturbed.log[perturbed.source == 0]
+    assert len(perturbed.log) == 4
+    assert parts["amount"].tolist() == [333.33, 333.33, 333.34]
+    assert parts["oldbalanceOrg"].tolist() == [1500.0, 1166.67, 833.34]
+    assert parts["newbalanceOrig"].tolist() == [1166.67, 833.34, 500.0]
+    assert (parts[["oldbalanceDest", "newbalanceDest"]] == 0).all().all()
+    pd.testing.assert_series_equal(perturbed.log.iloc[3], df.iloc[1], check_names=False)
+
+
+def test_cap_bounds_every_part(log):
+    rows = log.index[(log["isFraud"] == 1) & (log["type"] == "TRANSFER")]
+    perturbed = split_transfers(log, rows, 1, cap=50_000.0)
+    parts = perturbed.log[perturbed.source.isin(rows)]
+    assert parts["amount"].max() <= 50_000.0
+    totals = parts.groupby(perturbed.source[perturbed.source.isin(rows)])["amount"]
+    np.testing.assert_allclose(
+        totals.sum().sort_index(), log.loc[rows, "amount"].sort_index(), atol=0.01
+    )
+
+
+def test_single_part_without_cap_is_unchanged(log):
+    rows = log.index[(log["isFraud"] == 1) & (log["type"] == "TRANSFER")]
+    perturbed = split_transfers(log, rows, 1)
+    pd.testing.assert_frame_equal(perturbed.log, unchanged(log).log)
+
+
+def test_split_rejects_invalid_requests(log):
+    payment = log.index[log["type"] == "PAYMENT"][:1]
+    with pytest.raises(ValueError, match="TRANSFER"):
+        split_transfers(log, payment, 2)
+    with pytest.raises(ValueError, match="n_parts"):
+        split_transfers(log, [], 0)
+    with pytest.raises(ValueError, match="cap"):
+        split_transfers(log, [], 2, cap=0.0)
+
+
+def test_rows_before_the_edit_keep_their_features(log):
+    bounds = compute_step_boundaries(1, 60, SplitConfig(0.7, 0.15, 0.15))
+    rows = fraud_transfers_in(log, bounds)
+    assert len(rows) > 0
+    assert (log.loc[rows, "step"] >= bounds.test_start).all()
+    perturbed = split_transfers(log, rows, 4)
+    columns = feature_columns()
+    before = build_features(log)
+    after = build_features(perturbed.log)
+    early = log["step"] < bounds.test_start
+    pd.testing.assert_frame_equal(
+        before.loc[early, columns].reset_index(drop=True),
+        after.loc[perturbed.log["step"] < bounds.test_start, columns].reset_index(
+            drop=True
+        ),
+    )
+
+
+def test_event_detection_counts_events_once():
+    events = np.array([0, 0, 0, 1, 1, NO_EVENT, 2])
+    hops = ["TRANSFER", "TRANSFER", "CASH_OUT", "TRANSFER", "CASH_OUT"]
+    types = np.array([*hops, "PAYMENT", "CASH_OUT"])
+    decisions = np.array([0, 1, 0, 0, 0, 1, 1])
+    result = event_detection(events, decisions, types)
+    assert result["events"] == 3
+    assert result["event_recall"] == pytest.approx(2 / 3)
+    assert result["transfer_recall"] == pytest.approx(1 / 2)
+    assert result["cash_out_recall"] == pytest.approx(1 / 3)
+
+
+def test_cli_writes_outputs(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    assert cli.main(["evasion", "--parts", "1", "4", *args]) == 0
+    run = json.loads((out / "evasion_run.json").read_text())
+    assert run["synthetic_data"] is True
+    assert run["settings"] == {"parts": [1, 4], "cap": None}
+    table = pd.read_csv(out / "evasion_amount_splitting.csv", index_col="parts")
+    assert list(table.index) == [1, 4]
+    # Splitting adds rows but never adds or removes fraud events
+    assert table["events"].nunique() == 1
+    assert table.loc[4, "fraud_rows"] > table.loc[1, "fraud_rows"]
+    assert table.loc[4, "max_fraud_transfer"] < table.loc[1, "max_fraud_transfer"]
+    assert (out / "evasion_amount_splitting.md").read_text().startswith("| parts |")

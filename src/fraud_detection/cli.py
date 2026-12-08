@@ -12,6 +12,7 @@ from fraud_detection import (
     compare_runs,
     cost_weighting,
     evaluate,
+    evasion,
     feedback_loop,
     label_delay,
     report,
@@ -85,6 +86,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     feedback_loop.add_arguments(feedback_parser)
     feedback_parser.set_defaults(handler=feedback_loop.run_from_args)
+
+    evasion_parser = commands.add_parser(
+        "evasion",
+        help="Score the test fold after editing fraudulent rows to evade detection.",
+    )
+    evasion.add_arguments(evasion_parser)
+    evasion_parser.set_defaults(handler=evasion.run_from_args)
 
     retraining_parser = commands.add_parser(
         "retraining",
