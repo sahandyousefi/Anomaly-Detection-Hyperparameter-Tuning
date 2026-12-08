@@ -7,17 +7,20 @@ import pytest
 import yaml
 
 from fraud_detection import cli
-from fraud_detection.config import SplitConfig
+from fraud_detection.config import FeaturesConfig, SplitConfig, load_config
 from fraud_detection.data.split import compute_step_boundaries
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.evasion import (
     NO_EVENT,
+    delay_cash_outs,
     event_detection,
     fraud_events,
     fraud_transfers_in,
+    paired_cash_outs,
     split_transfers,
     unchanged,
 )
+from fraud_detection.evasion import evasion_from_config
 from fraud_detection.features.build import build_features, feature_columns
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -157,7 +160,7 @@ def test_cli_writes_outputs(tmp_path: Path) -> None:
     out = tmp_path / "evasion"
     args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
     assert cli.main(["evasion", "--parts", "1", "4", *args]) == 0
-    run = json.loads((out / "evasion_run.json").read_text())
+    run = json.loads((out / "evasion_amount_splitting_run.json").read_text())
     assert run["synthetic_data"] is True
     assert run["settings"] == {"parts": [1, 4], "cap": None}
     table = pd.read_csv(out / "evasion_amount_splitting.csv", index_col="parts")
@@ -167,3 +170,76 @@ def test_cli_writes_outputs(tmp_path: Path) -> None:
     assert table.loc[4, "fraud_rows"] > table.loc[1, "fraud_rows"]
     assert table.loc[4, "max_fraud_transfer"] < table.loc[1, "max_fraud_transfer"]
     assert (out / "evasion_amount_splitting.md").read_text().startswith("| parts |")
+
+
+def test_paired_cash_outs_follow_the_selected_transfers(log):
+    events = fraud_events(log)
+    transfers = log.index[(log["isFraud"] == 1) & (log["type"] == "TRANSFER")][:5]
+    cash_outs = paired_cash_outs(log, transfers)
+    assert len(cash_outs) == 5
+    assert (log.loc[cash_outs, "type"] == "CASH_OUT").all()
+    assert set(events[cash_outs]) == set(events[transfers])
+
+
+def test_delay_moves_only_the_selected_cash_outs(log):
+    transfers = log.index[(log["isFraud"] == 1) & (log["type"] == "TRANSFER")]
+    cash_outs = paired_cash_outs(log, transfers)
+    perturbed = delay_cash_outs(log, cash_outs, 5, last_step=60)
+    assert perturbed.log["step"].is_monotonic_increasing
+    moved = perturbed.source.isin(cash_outs)
+    old = log.loc[perturbed.source[moved], "step"].to_numpy()
+    np.testing.assert_array_equal(
+        perturbed.log.loc[moved, "step"], np.minimum(old + 5, 60)
+    )
+    rest = perturbed.log.loc[~moved].sort_index()
+    expected = log.loc[perturbed.source[~moved]].reset_index(drop=True)
+    pd.testing.assert_frame_equal(rest.reset_index(drop=True), expected)
+    pd.testing.assert_frame_equal(
+        delay_cash_outs(log, cash_outs, 0).log, unchanged(log).log
+    )
+
+
+def test_delay_makes_the_inflow_visible_to_the_cash_out():
+    cash_out = _row(type="CASH_OUT", nameOrig="C2", nameDest="C9")
+    later = _row(step=4, type="PAYMENT", nameDest="M1", isFraud=0)
+    df = pd.DataFrame([_row(), cash_out, later])
+    network = FeaturesConfig(network_features=True)
+    before = build_features(df, network)
+    after = build_features(delay_cash_outs(df, [1], 2).log, network)
+    assert before.loc[1, "orig_prior_transfer_inflows"] == 0
+    moved = after[after["type"] == "CASH_OUT"].iloc[0]
+    assert moved["step"] == 3
+    assert moved["orig_prior_transfer_inflows"] == 1
+
+
+def test_delay_rejects_invalid_requests(log):
+    transfers = log.index[log["type"] == "TRANSFER"][:1]
+    with pytest.raises(ValueError, match="CASH_OUT"):
+        delay_cash_outs(log, transfers, 1)
+    with pytest.raises(ValueError, match="delay"):
+        delay_cash_outs(log, [], -1)
+
+
+def test_unknown_strategy_is_rejected(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    with pytest.raises(ValueError, match="strategy"):
+        evasion_from_config(log, config, "structuring")
+
+
+def test_cli_delayed_cash_out(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    strategy = ["--strategy", "delayed-cash-out", "--delays", "0", "3", "500"]
+    assert cli.main(["evasion", *strategy, *args]) == 0
+    run = json.loads((out / "evasion_delayed_cash_out_run.json").read_text())
+    assert run["settings"] == {"delay": [0, 3, 500]}
+    # A delay longer than the test fold places every cash-out on its last step
+    assert run["truncated_delays"]["500"] == run["edited_test_rows"]
+    table = pd.read_csv(out / "evasion_delayed_cash_out.csv", index_col="delay")
+    assert list(table.index) == [0, 3, 500]
+    assert table["fraud_rows"].nunique() == 1
+    assert table["events"].nunique() == 1

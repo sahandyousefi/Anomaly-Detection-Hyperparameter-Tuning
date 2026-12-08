@@ -96,8 +96,10 @@ cost-weighting: $(DATA_DEP)  ## Amount-weighted training against threshold-only 
 feedback-loop: $(DATA_DEP)  ## Refits on selectively labelled data against full labels
 	$(CLI) feedback-loop --config $(CONFIG) --output $(ARTIFACTS)/feedback_loop $(DATA_ARGS)
 
-evasion: $(DATA_DEP)  ## Test-fold recall after fraudulent transfers are split into parts
+evasion: $(DATA_DEP)  ## Test-fold recall under amount splitting and delayed cash-out
 	$(CLI) evasion --config $(CONFIG) --output $(ARTIFACTS)/evasion $(DATA_ARGS)
+	$(CLI) evasion --config $(CONFIG) --strategy delayed-cash-out \
+		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
 
 compare-runs:  ## Champion-challenger test of ARTIFACTS/model against model_tuned
 	@test -f $(ARTIFACTS)/model_tuned/test_scores.csv || { echo "Run make train-tuned first"; exit 1; }

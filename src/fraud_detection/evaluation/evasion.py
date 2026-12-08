@@ -19,13 +19,24 @@ Amount splitting
     zero destination balances that PaySim records for fraudulent transfers
     stay zero. The cash-out of the receiving account is left unchanged.
 
-Splitting changes the number of fraudulent rows, so row-level recall is not
-comparable across settings. Results are therefore reported per fraud event,
-defined as a fraudulent transfer together with the cash-out of its receiving
-account in the same step (:func:`fraud_events`): an event is detected when at
-least one of its rows in the test fold is flagged. The stress tests assume
-that the rest of the traffic does not react to the evasion and that the
-victim's balance and the stolen amount are unchanged.
+Delayed cash-out
+    The cash-out paired with each fraudulent test transfer is moved from step
+    :math:`t` to :math:`\min(t + d, T)`, where :math:`T` is the last step of
+    the log, so no event leaves the test fold. In PaySim both hops happen in
+    the same step, and the point-in-time features of a cash-out cannot see a
+    transfer of the same step. A delay of :math:`d \ge 1` makes the inflow
+    visible to the cash-out (``orig_prior_transfer_inflows`` and the
+    originator aggregates), so the strategy can raise as well as lower the
+    cash-out recall; the test measures which effect dominates for a given
+    model. Amounts and balances are unchanged.
+
+Both strategies are evaluated per fraud event, defined as a fraudulent
+transfer together with the cash-out of its receiving account in the same step
+of the unedited log (:func:`fraud_events`): an event is detected when at least
+one of its rows in the test fold is flagged. Splitting changes the number of
+fraudulent rows, so row-level recall is not comparable across its settings.
+The stress tests assume that the rest of the traffic does not react to the
+evasion and that the victim's balance and the stolen amount are unchanged.
 """
 
 from __future__ import annotations
@@ -202,6 +213,69 @@ def split_transfers(
         log.loc[edited, old] = np.round(start + change * share_before, 2)[edited]
         log.loc[edited, new] = np.round(start + change * share_after, 2)[edited]
     return PerturbedLog(log, source)
+
+
+def paired_cash_outs(
+    df: pd.DataFrame,
+    transfers: pd.Index | Sequence[Any],
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> pd.Index:
+    """Index labels of the cash-outs paired with the given fraudulent transfers.
+
+    Pairs are formed by :func:`fraud_events`; transfers without a cash-out in
+    the same step contribute nothing.
+    """
+    events = fraud_events(df, target, time_column)
+    selected = events.loc[pd.Index(transfers)].unique()
+    is_cash_out = df["type"].astype(str).to_numpy() == CASH_OUT
+    return df.index[is_cash_out & events.isin(selected).to_numpy()]
+
+
+def delay_cash_outs(
+    df: pd.DataFrame,
+    rows: pd.Index | Sequence[Any],
+    delay: int,
+    last_step: int | None = None,
+    time_column: str = "step",
+) -> PerturbedLog:
+    """Move the selected cash-outs to a later step.
+
+    Parameters
+    ----------
+    df
+        Transactions in PaySim layout.
+    rows
+        Index labels of the cash-outs to move, typically from
+        :func:`paired_cash_outs`.
+    delay
+        Number of steps added, at least 0.
+    last_step
+        Latest step a moved row may take; defaults to the last step of
+        ``df``. Rows that would pass it are placed on it.
+    time_column
+        Step column.
+
+    Returns
+    -------
+    PerturbedLog
+        Log re-sorted by step (stable), with only the step of the selected
+        rows changed.
+    """
+    if delay < 0:
+        raise ValueError("delay must be non-negative.")
+    selected = df.index.isin(pd.Index(rows))
+    if (df.loc[selected, "type"].astype(str) != CASH_OUT).any():
+        raise ValueError("Only CASH_OUT rows can be delayed.")
+    steps = df[time_column].to_numpy().copy()
+    limit = int(steps.max()) if last_step is None else last_step
+    moved = steps[selected]
+    # A row already past the limit is left where it is rather than moved back
+    steps[selected] = np.maximum(moved, np.minimum(moved + delay, limit))
+    order = np.argsort(steps, kind="stable")
+    log = df.iloc[order].reset_index(drop=True)
+    log[time_column] = steps[order].astype(df[time_column].dtype)
+    return PerturbedLog(log, df.index[order])
 
 
 def fraud_transfers_in(

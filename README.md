@@ -173,6 +173,7 @@ fraud-detection retraining --cadences 0 24 72 -1 --horizon-steps 144 --output ar
 fraud-detection cost-weighting --clip-quantile 0.99 --output artifacts/cost_weighting
 fraud-detection feedback-loop --labelling-share 0.4 --output artifacts/feedback_loop
 fraud-detection evasion --strategy amount-splitting --parts 1 2 4 8 --output artifacts/evasion
+fraud-detection evasion --strategy delayed-cash-out --delays 0 1 6 24 --output artifacts/evasion
 fraud-detection compare-runs --champion artifacts/model --challenger artifacts/model_tuned
 fraud-detection report --run artifacts/model --backtest artifacts/backtest \
     --label-delay artifacts/label_delay \
