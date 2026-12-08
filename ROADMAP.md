@@ -135,7 +135,6 @@ Phase 11 measures each operational factor on its own: the change detector runs o
 
 All earlier experiments assume that every transaction eventually receives a label. In operation, labels come mostly from reviewed alerts, so frauds that the model misses are rarely observed, recall cannot be measured from reviewed cases alone, and a model retrained on reviewed cases learns from a sample selected by its predecessor. Fraudsters also adapt to the features that flag them. This phase adds design-based estimation from a random audit of unflagged traffic, a simulation of the selective-labels feedback loop, and stress tests against two simple evasion strategies.
 
-- [ ] `docs/methodology.md` and model card sections on audit sampling, selective labels, and the evasion results, with their assumptions
 
 
 ## Requires the PaySim file
@@ -249,3 +248,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-07: Selective-labels feedback loop, part 2: `feedback-loop` command writing test PR-AUC, cost, and recall per treatment, with a paired bootstrap interval against the fully labelled refit
 - [x] 2026-12-08: Evasion stress test, amount splitting: each fraudulent transfer of the test fold is split into $m$ transfers below a cap, point-in-time features are rebuilt, and recall at the validation threshold is reported per $m$
 - [x] 2026-12-08: Evasion stress test, delayed cash-out: the cash-out of each transfer-then-cash-out pair is delayed by $d$ steps, and recall at the validation threshold is reported per $d$
+- [x] 2026-12-08: `docs/methodology.md` and model card sections on audit sampling, selective labels, and the evasion results, with their assumptions

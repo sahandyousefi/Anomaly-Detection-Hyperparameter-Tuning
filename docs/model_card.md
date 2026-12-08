@@ -98,6 +98,23 @@ The cadence, label delay, and alarm settings to adopt are to be filled from a fu
 - The Page-Hinkley defaults are set in reference standard deviations and checked on synthetic logs. Their false-alarm rate on real traffic depends on the step-to-step variability of the reference period, which is short.
 - The label delay $d$ is an assumption. Chargeback and investigation times are not recorded in PaySim.
 
+## Labels, audit, and evasion
+
+The metrics above use the labels of every test row. Two conditions of operation are not represented by them: most labels come from reviewed alerts, so frauds the model misses are rarely labelled (Lakkaraju et al., 2017), and fraudsters change their behaviour in response to the detector (Dalvi et al., 2004). The procedures below address each condition; their definitions are in section 9 of [methodology.md](methodology.md).
+
+| Analysis | Command or output | Question answered | Main assumption |
+|---|---|---|---|
+| Audit estimate of recall | `metrics.json` (`audit`) and the run report, with `evaluation.audit_sample_size` set | What recall the alert policy achieves when only alerts and a stratified random audit of unflagged rows are labelled | Audits are random within score strata and return the true label |
+| Selective-labels feedback loop | `fraud-detection feedback-loop` | How much a refit loses when it learns from reviewed alerts only, from all rows with unreviewed rows taken as legitimate, or from alerts plus the inverse-probability-weighted audit, against a refit on full labels | One labelling period; the incumbent threshold is the one in force |
+| Amount splitting | `fraud-detection evasion --strategy amount-splitting` | How event recall at the fixed threshold changes when each fraudulent transfer is split into $m$ parts, optionally below a cap | Legitimate traffic, stolen amount, and victim balance unchanged |
+| Delayed cash-out | `fraud-detection evasion --strategy delayed-cash-out` | How event recall changes when the cash-out follows the transfer by $d$ steps | As above; delays past the last test step are truncated and counted |
+
+**Audit sample size.** The estimate is design-based (Horvitz and Thompson, 1952; Cochran, 1977). The default audit of 2,000 unflagged test rows in 4 score strata is an assumed budget. The interval of the estimated recall is a normal approximation that is unreliable when the audit finds few frauds, so the audited fraud count is reported with it.
+
+**Results.** To be filled from a full PaySim run: the estimated and observed test recall with the audit interval; the feedback-loop table with the paired differences from `full_labels`; and event, transfer-hop, and cash-out-hop recall per $m$ (with and without the 200,000 cap) and per $d$. Synthetic runs of these commands check that the code works and are not estimates of these quantities.
+
+**Reading the evasion results.** Splitting moves the parts of a transfer across the amount bins and below the limit of the simulator's flag rule, but the destination balances of every part are still recorded as zero, so `dest_balances_zero` and the destination residual mark each part as they marked the whole transfer. A small drop in event recall can therefore reflect reliance on this simulator pattern rather than resistance to evasion in general, and the test should be repeated with `features.balance_features: false`. A delayed cash-out lets the point-in-time network features of the cash-out see the funding transfer, which can increase detection of that hop. Neither test refits the model, and neither covers an adversary who probes the threshold.
+
 ## Ethical considerations
 
 - **False positives** delay or block legitimate payments and fall on customers who did nothing wrong. The cost ratio $c_{FN} / c_{FP} = 25$ is an assumption; it should be set from the actual review cost and loss per fraud of the operator, and the threshold re-derived.
@@ -112,13 +129,22 @@ The cadence, label delay, and alarm settings to adopt are to be filled from a fu
 - The test period covers a few days and a limited number of frauds, so differences in test PR-AUC between models need confidence intervals before they are interpreted.
 - Point-in-time features require the earlier transactions of each account at scoring time. A scoring service without that history produces features that differ from training.
 - The threshold assumes the validation and test periods have similar score distributions and prevalence. Score PSI above 0.25 or a sustained change in alert rate calls for re-selecting the threshold or retraining.
+- Recall measured on reviewed alerts alone overstates the recall of the policy, because missed frauds are not reviewed. A random audit of unflagged transactions is required to estimate it, and retraining on reviewed alerts without the audit weights can reinforce the misses of the incumbent.
 - Fraud labels are assumed known for the entire training period of a single training run. The retraining simulation and the label-delay experiment measure the effect of a delay of $d$ steps; the delay itself must be set from the operator's chargeback and investigation times.
 
 ## References
 
 Chen, T., and Guestrin, C. (2016). XGBoost: A scalable tree boosting system. *Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 785-794.
 
+Cochran, W. G. (1977). *Sampling Techniques* (3rd ed.). Wiley.
+
+Dalvi, N., Domingos, P., Mausam, Sanghai, S., and Verma, D. (2004). Adversarial classification. *Proceedings of the 10th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 99-108.
+
 Hinkley, D. V. (1971). Inference about the change-point from cumulative sum tests. *Biometrika*, 58(3), 509-523.
+
+Horvitz, D. G., and Thompson, D. J. (1952). A generalization of sampling without replacement from a finite universe. *Journal of the American Statistical Association*, 47(260), 663-685.
+
+Lakkaraju, H., Kleinberg, J., Leskovec, J., Ludwig, J., and Mullainathan, S. (2017). The selective labels problem: Evaluating algorithmic predictions in the presence of unobservables. *Proceedings of the 23rd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 275-284.
 
 Lopez-Rojas, E. A., Elmir, A., and Axelsson, S. (2016). PaySim: A financial mobile money simulator for fraud detection. *Proceedings of the 28th European Modeling and Simulation Symposium*, 249-255.
 

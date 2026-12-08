@@ -259,6 +259,50 @@ Each candidate is also compared with the selected model $A$ (the first row) by a
 
 A retrained or retuned model is compared with the one in use on the test rows both were scored on. Every training run writes the step, label, score, and alert decision of each test row to `test_scores.csv`, and `fraud-detection compare-runs` joins two runs after checking that they share the data digest, the rows, the steps, and the labels. With $n_{10}$ rows classified correctly by the champion only and $n_{01}$ by the challenger only, the exact McNemar test (McNemar, 1947) refers $n_{01}$ to $\mathrm{Bin}(n_{01} + n_{10}, 1/2)$, the paired test recommended by Dietterich (1998) for two classifiers evaluated once on the same test set. Because the test counts a missed fraud and a false alert alike, the discordant rows are also split into frauds caught by one run only and false alerts raised by one run only. The ranking comparison is the paired block bootstrap of $\mathrm{AP}_{challenger} - \mathrm{AP}_{champion}$ described above. The McNemar test assumes independent rows; within-step dependence makes its p-value optimistic, and the bootstrap interval is the primary evidence.
 
+### Recall estimated from an audit sample
+
+Every metric above uses the labels of all test rows. In operation, labels come from reviewed alerts, so the frauds among the $N$ unflagged transactions are not observed and recall cannot be computed from reviewed cases. A random audit of the unflagged rows gives a design-based estimate (`fraud_detection.evaluation.audit_sampling`). The unflagged rows are divided into $H$ strata by score quantile, and a simple random sample of $n_h$ rows is drawn without replacement from the $N_h$ rows of stratum $h$. With $\bar{y}_h$ and $s_h^2$ the fraud rate and sample variance of the audited labels of stratum $h$, the estimated number of missed frauds and its variance are
+
+$$
+\hat{T} = \sum_{h=1}^{H} N_h \bar{y}_h, \qquad
+\widehat{\mathrm{Var}}(\hat{T}) = \sum_{h=1}^{H} N_h^2 \Bigl(1 - \frac{n_h}{N_h}\Bigr) \frac{s_h^2}{n_h}
+$$
+
+(Horvitz and Thompson, 1952; Cochran, 1977). With $F_A$ the frauds confirmed among the alerts, recall is estimated by $\hat{R} = F_A / (F_A + \hat{T})$. Because $R$ decreases in $T$, the normal interval of $T$ maps to an interval of $R$ by evaluating $\hat{R}$ at its endpoints, and the lower end of the interval of $T$ is raised to the number of frauds the audit found, which is a certain lower bound. The estimator is unbiased under any allocation of the $n_h$. The allocation affects only the variance, and the default is the Neyman allocation $n_h \propto N_h S_h$ (Neyman, 1934), with $S_h$ anticipated from the mean score of the stratum, since missed frauds concentrate just below the threshold. Every stratum receives at least two rows so that $s_h^2$ is defined.
+
+With `evaluation.audit_sample_size` set, the training run draws a seeded audit of the unflagged test rows at $t^\ast$ and writes the estimated recall, its interval, the audited frauds, and the recall observed from the full test labels to `metrics.json` and the run report. The comparison of the two recalls checks the estimator on a period whose labels are known; in operation only the estimate exists. The normal interval is a large-sample approximation that is poor when the audit finds few frauds; with none found, $\widehat{\mathrm{se}} = 0$ and the interval collapses to the point estimate, which is why the audited fraud count is always reported. The audit size is an assumed budget, and reviews and audits are assumed to return the true label.
+
+### Selective labels
+
+A model retrained on reviewed alerts learns from a sample selected by its predecessor: frauds that the incumbent missed stay unlabelled, and labelling them legitimate teaches the next model to miss them too (Lakkaraju et al., 2017). The feedback-loop experiment (`fraud-detection feedback-loop`) cuts the training fold at a step $\tau_c$, chosen so that a share of the training rows (`--labelling-share`, 0.4 by default) falls after it, into a historic period whose labels are all known and a labelling period. An incumbent fitted on the historic period scores the labelling period at a threshold chosen on validation, and its alerts $A$ are reviewed. A stratified audit, as above, labels $n_h$ of the $N_h$ unflagged rows of stratum $h$. The model is then refitted on the historic period plus rows of the labelling period under four treatments:
+
+| Treatment | Rows of the labelling period | Labels | Row weight |
+|---|---|---|---|
+| `reviewed_only` | alerts | reviewed | 1 |
+| `unreviewed_negative` | all | reviewed for alerts, 0 otherwise | 1 |
+| `reviewed_plus_audit` | alerts and audited rows | reviewed or audited | 1 for alerts, $N_h / n_h$ for audited rows |
+| `full_labels` | all | true | 1 |
+
+The design weights make the weighted labelling period an unbiased estimate of the full one, so `reviewed_plus_audit` targets the loss that `full_labels` minimises, at the price of a higher variance. `unreviewed_negative` is the usual practice when no audit exists, and `full_labels` is a reference that an operating system cannot observe. All treatments share the model family, hyperparameters, and seed, and are trained without rebalancing, so that the design weights are the only row weights. The validation and test folds keep their full labels: each refit chooses its threshold on validation and is scored once on test. The command reports test PR-AUC, recall, precision, and cost per treatment and, with `evaluation.bootstrap_resamples` above zero, a paired block bootstrap interval of the difference of each treatment from `full_labels`, both for PR-AUC and for the total cost at each refit's own threshold.
+
+The experiment covers one labelling period. A deployed loop compounds the selection over successive retrainings, which a single period does not show. It also assumes that review and audit return the true label and that the incumbent's threshold is the one in force during the period.
+
+### Evasion stress tests
+
+Fraudsters adapt to the rules that block them (Dalvi et al., 2004). Two simple strategies are applied to the fraudulent rows of the raw test log by `fraud-detection evasion` (`fraud_detection.evaluation.evasion`). The model and threshold are fitted on the unedited training and validation folds, every point-in-time feature is rebuilt on the edited log, and the edited test fold is scored at the fixed threshold. The model is not refitted, so the result measures how far the current detector degrades before any label of the new behaviour is available.
+
+**Amount splitting.** Each fraudulent transfer of amount $a$ in the test fold is replaced by
+
+$$
+k = \max\bigl(m, \lceil a / c \rceil\bigr)
+$$
+
+transfers in the same step, between the same accounts, of amount $a / k$ each (rounded down to cents, the last part taking the remainder); without a cap $c$, $k = m$. This is the structuring pattern of anti-money-laundering practice, and with $c = 200{,}000$ it also moves every part below the limit of the simulator's own flag rule and across the edges of the amount bins. The balance columns of the parts are interpolated linearly in the cumulative amount, so a consistent ledger stays consistent and the zero destination balances that PaySim records for fraudulent transfers stay zero. The cash-out of the receiving account is unchanged.
+
+**Delayed cash-out.** The cash-out paired with each fraudulent test transfer is moved from step $\tau$ to $\min(\tau + d, T)$, with $T$ the last test step, so that no event leaves the test fold; the number of cash-outs placed on $T$ is reported per $d$. In PaySim both hops share a step and, by the strict inequality of the point-in-time features, a cash-out cannot see the transfer that funded it. For $d \ge 1$ the inflow becomes visible (`orig_prior_transfer_inflows`, the originator aggregates), so this strategy can raise the cash-out recall as well as lower it, and the experiment measures which effect dominates for a given model.
+
+Splitting changes the number of fraudulent rows, so row-level recall is not comparable across settings. Results are reported per fraud event, where an event is a fraudulent transfer together with the cash-out of its receiving account in the same step of the unedited log, and pairs that share an account and a step are matched in row order. An event is detected when at least one of its rows in the test fold is flagged. Per setting, the command writes the event recall, the recall of the transfer hop (any part flagged) and of the cash-out hop, row-level precision, recall, and PR-AUC, the number of alerts, and the largest fraudulent transfer amount. The tests assume that legitimate traffic does not react to the evasion, that the stolen amount and the victim's balance are unchanged, and that the fraudster knows which features to change. A real adversary can combine strategies, vary them per event, and probe the threshold, so the two edits show specific weaknesses of the detector and do not bound the degradation that adaptive fraud could cause.
+
 ## 10. Explanations
 
 For the boosted models, exact TreeSHAP values (Lundberg and Lee, 2017; Lundberg et al., 2020) are computed in log-odds space, where they are additive, $f(x) = \phi_0 + \sum_j \phi_j(x)$. Other families use the model-agnostic permutation estimator on the probability scale; the two scales are not comparable.
@@ -293,6 +337,8 @@ and an alarm is raised when $\mathrm{PH}_t > \lambda$; the downward test is symm
 - **Simulator artifacts.** The balance residuals carry much of the signal and partly reflect how the simulator records balances. Results on PaySim should be read together with the ablation that disables them.
 - **Short horizon.** Thirty days of data leave a test period of a few days, so test metrics have wide sampling variation and the effect of seasonality cannot be studied.
 - **Label timing.** The main protocol assumes labels are known for the full training period. In practice fraud labels arrive with delay; the label-delay experiment measures the effect on the training side only, with validation labels still assumed known.
+- **Selective labels.** The audit estimate and the feedback-loop experiment assume that reviews and audits return the true label and that the audit is drawn at random within its strata. The experiment covers a single labelling period, whereas a deployed loop compounds the selection over successive retrainings.
+- **Adversarial behaviour.** PaySim fraud does not adapt to the detector. The evasion stress tests edit only the fraudulent rows, with the rest of the traffic fixed, and cover two hand-chosen strategies.
 - **Cost model.** The unit-cost objective ignores the amount. The amount-weighted objective assumes no recovery of missed funds and a constant review cost $c_R$ that is not estimated from data.
 - **Review capacity.** The capped rule treats each hourly step as an independent review period, and the review queue carries work over at a constant budget per step. Real capacity varies by shift, and reviews take unequal time.
 - **Account history in scoring.** Point-in-time features need the earlier transactions of each account. A scoring process without that history computes different features from those seen in training.
@@ -304,9 +350,9 @@ Results to be filled from a full PaySim run. Numbers produced with `--synthetic-
 
 ## References
 
-Angelopoulos, A. N., and Bates, S. (2023). Conformal prediction: A gentle introduction. *Foundations and Trends in Machine Learning*, 16(4), 494-591.
-
 Akiba, T., Sano, S., Yanase, T., Ohta, T., and Koyama, M. (2019). Optuna: A next-generation hyperparameter optimization framework. *Proceedings of the 25th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 2623-2631.
+
+Angelopoulos, A. N., and Bates, S. (2023). Conformal prediction: A gentle introduction. *Foundations and Trends in Machine Learning*, 16(4), 494-591.
 
 Bergstra, J., Bardenet, R., Bengio, Y., and Kegl, B. (2011). Algorithms for hyper-parameter optimization. *Advances in Neural Information Processing Systems 24*.
 
@@ -324,7 +370,11 @@ Chen, T., and Guestrin, C. (2016). XGBoost: A scalable tree boosting system. *Pr
 
 Cho, K., van Merrienboer, B., Gulcehre, C., Bahdanau, D., Bougares, F., Schwenk, H., and Bengio, Y. (2014). Learning phrase representations using RNN encoder-decoder for statistical machine translation. *Proceedings of EMNLP 2014*, 1724-1734.
 
+Cochran, W. G. (1977). *Sampling Techniques* (3rd ed.). Wiley.
+
 Dal Pozzolo, A., Caelen, O., Johnson, R. A., and Bontempi, G. (2015). Calibrating probability with undersampling for unbalanced classification. *IEEE Symposium Series on Computational Intelligence*, 159-166.
+
+Dalvi, N., Domingos, P., Mausam, Sanghai, S., and Verma, D. (2004). Adversarial classification. *Proceedings of the 10th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 99-108.
 
 Davis, J., and Goadrich, M. (2006). The relationship between precision-recall and ROC curves. *Proceedings of the 23rd International Conference on Machine Learning*, 233-240.
 
@@ -344,11 +394,15 @@ Higgins, I., Matthey, L., Pal, A., Burgess, C., Glorot, X., Botvinick, M., Moham
 
 Hinkley, D. V. (1971). Inference about the change-point from cumulative sum tests. *Biometrika*, 58(3), 509-523.
 
+Horvitz, D. G., and Thompson, D. J. (1952). A generalization of sampling without replacement from a finite universe. *Journal of the American Statistical Association*, 47(260), 663-685.
+
 Ke, G., Meng, Q., Finley, T., Wang, T., Chen, W., Ma, W., Ye, Q., and Liu, T.-Y. (2017). LightGBM: A highly efficient gradient boosting decision tree. *Advances in Neural Information Processing Systems 30*.
 
 Kingma, D. P., and Welling, M. (2014). Auto-encoding variational Bayes. *International Conference on Learning Representations*.
 
 Kunsch, H. R. (1989). The jackknife and the bootstrap for general stationary observations. *The Annals of Statistics*, 17(3), 1217-1241.
+
+Lakkaraju, H., Kleinberg, J., Leskovec, J., Ludwig, J., and Mullainathan, S. (2017). The selective labels problem: Evaluating algorithmic predictions in the presence of unobservables. *Proceedings of the 23rd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 275-284.
 
 Lin, T.-Y., Goyal, P., Girshick, R., He, K., and Dollar, P. (2017). Focal loss for dense object detection. *Proceedings of the IEEE International Conference on Computer Vision*, 2980-2988.
 
@@ -363,6 +417,8 @@ Lundberg, S. M., Erion, G., Chen, H., DeGrave, A., Prutkin, J. M., Nair, B., Kat
 Massey, F. J. (1951). The Kolmogorov-Smirnov test for goodness of fit. *Journal of the American Statistical Association*, 46(253), 68-78.
 
 McNemar, Q. (1947). Note on the sampling error of the difference between correlated proportions or percentages. *Psychometrika*, 12(2), 153-157.
+
+Neyman, J. (1934). On the two different aspects of the representative method: The method of stratified sampling and the method of purposive selection. *Journal of the Royal Statistical Society*, 97(4), 558-625.
 
 Page, E. S. (1954). Continuous inspection schemes. *Biometrika*, 41(1/2), 100-115.
 
