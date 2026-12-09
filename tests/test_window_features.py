@@ -7,7 +7,6 @@ from hypothesis import strategies as st
 from fraud_detection.config import ConfigError, FeaturesConfig
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.features.build import build_features, feature_columns
-from fraud_detection.features.state import AccountStateStore
 from fraud_detection.features.window import WINDOW_FEATURES, window_features
 from fraud_detection.serving.artifact import FeatureSchema
 
@@ -70,11 +69,6 @@ def test_schema_version_is_unchanged_when_the_window_is_off():
     assert "window_steps" not in schema.to_dict()["feature_config"]
     restored = FeatureSchema.from_dict(schema.to_dict())
     assert restored.version == schema.version
-
-
-def test_account_state_rejects_window_features():
-    with pytest.raises(NotImplementedError, match="window"):
-        AccountStateStore(FeaturesConfig(window_steps=3))
 
 
 row = st.tuples(

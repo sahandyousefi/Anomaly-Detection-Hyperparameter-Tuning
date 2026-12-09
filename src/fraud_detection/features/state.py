@@ -19,7 +19,10 @@ variance follow as
 
 the same shifted form the batch code uses. The network features need the set
 of distinct senders and the inflow and transfer-inflow counts of each account,
-and the histories keep the last :math:`L` elements in a bounded deque.
+and the histories keep the last :math:`L` elements in a bounded deque. The
+window aggregates keep, per account and role, the transfer count and amount of
+each of the last :math:`h` steps in which the account sent or received a
+transfer; older steps are dropped as the open step advances.
 
 Rows of one step are buffered until a later step arrives, because the batch
 features exclude same-step rows (PaySim records no order within an hour). A
@@ -51,6 +54,7 @@ from fraud_detection.features.sequence import (
     HISTORY_SOURCE_FEATURES,
     history_column,
 )
+from fraud_detection.features.window import WINDOW_FEATURES
 
 
 @dataclass(slots=True)
@@ -72,6 +76,9 @@ class AccountInflows:
     transfers: int = 0
     senders: set[str] = field(default_factory=set)
 
+
+# Per account: (step, transfer count, transfer amount) of recent steps
+TransferWindow = deque[tuple[int, int, float]]
 
 STATE_FORMAT_VERSION = 1
 
@@ -103,10 +110,6 @@ class AccountStateStore:
         self, config: FeaturesConfig | None = None, time_column: str = "step"
     ) -> None:
         self.config = config or FeaturesConfig()
-        if self.config.window_steps > 0:
-            raise NotImplementedError(
-                "The account-state store does not yet maintain window features."
-            )
         self.time_column = time_column
         self.moments: dict[str, dict[str, AccountMoments]] = {
             role: {} for role in ACCOUNT_ROLES
@@ -114,6 +117,9 @@ class AccountStateStore:
         self.inflows: dict[str, AccountInflows] = {}
         self.histories: dict[str, dict[str, deque]] = {
             role: {} for role in self.config.history_roles
+        }
+        self.windows: dict[str, dict[str, TransferWindow]] = {
+            role: {} for role in ACCOUNT_ROLES
         }
         self.open_step: int | None = None
         self._pending: list[pd.DataFrame] = []
@@ -174,6 +180,8 @@ class AccountStateStore:
         parts = [rows, self._account_features(rows, step)]
         if self.config.network_features:
             parts.append(self._network_features(rows))
+        if self.config.window_steps > 0:
+            parts.append(self._window_features(rows, step))
         result = pd.concat(parts, axis=1)
         if self.config.balance_features:
             result = add_balance_features(result)
@@ -254,6 +262,8 @@ class AccountStateStore:
                 role, rows[column].astype(str).to_numpy(), amount, step
             )
         self._commit_inflows(rows)
+        if self.config.window_steps > 0:
+            self._commit_windows(rows, step)
         if self.config.history_length > 0:
             self._commit_histories(add_transaction_features(rows), step)
 
@@ -293,6 +303,28 @@ class AccountStateStore:
             state.count += 1
             state.transfers += int(transfer)
             state.senders.add(sender)
+
+    def _commit_windows(self, rows: pd.DataFrame, step: int) -> None:
+        transfers = rows[rows["type"].astype(str) == "TRANSFER"]
+        amount = transfers["amount"].to_numpy(dtype="float64")
+        # Entries older than this cannot enter the window of any later step
+        oldest = step + 1 - self.config.window_steps
+        for role, column in ACCOUNT_ROLES.items():
+            table = self.windows[role]
+            codes, accounts = pd.factorize(transfers[column].astype(str).to_numpy())
+            counts = np.bincount(codes, minlength=len(accounts))
+            sums = np.bincount(codes, weights=amount, minlength=len(accounts))
+            for i, key in enumerate(accounts):
+                window = table.get(key)
+                if window is None:
+                    window = table[key] = deque()
+                window.append((step, int(counts[i]), float(sums[i])))
+            for key in list(table):
+                window = table[key]
+                while window and window[0][0] < oldest:
+                    window.popleft()
+                if not window:
+                    del table[key]
 
     def _commit_histories(self, rows: pd.DataFrame, step: int) -> None:
         values = rows[list(HISTORY_SOURCE_FEATURES)].to_numpy(dtype="float64")
@@ -359,6 +391,23 @@ class AccountStateStore:
             index=rows.index,
         )
         return frame[list(NETWORK_FEATURES)]
+
+    def _window_features(self, rows: pd.DataFrame, step: int) -> pd.DataFrame:
+        start = step - self.config.window_steps
+        columns: dict[str, np.ndarray] = {}
+        for role, column in ACCOUNT_ROLES.items():
+            table = self.windows[role]
+            keys = rows[column].astype(str)
+            count = np.zeros(len(rows), dtype="int32")
+            total = np.zeros(len(rows))
+            for i, key in enumerate(keys):
+                for when, n, amount in table.get(key, ()):
+                    if start <= when < step:
+                        count[i] += n
+                        total[i] += amount
+            columns[f"{role}_window_transfer_count"] = count
+            columns[f"{role}_window_transfer_sum"] = total
+        return pd.DataFrame(columns, index=rows.index)[list(WINDOW_FEATURES)]
 
     def _history_features(self, rows: pd.DataFrame, step: int) -> pd.DataFrame:
         length = self.config.history_length

@@ -18,7 +18,7 @@ from fraud_detection.features.state import (
     save_state,
 )
 
-CONFIG = FeaturesConfig(history_length=3, network_features=True)
+CONFIG = FeaturesConfig(history_length=3, network_features=True, window_steps=4)
 FEATURES = feature_columns(CONFIG)
 TYPES = ("CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER")
 CUSTOMERS = [f"C{i}" for i in range(4)]
@@ -206,3 +206,13 @@ def test_streaming_and_batch_features_agree(records, data):
     pd.testing.assert_frame_equal(
         streamed[other], batch[other], check_dtype=False, rtol=1e-7, atol=1e-6
     )
+
+
+def test_window_state_keeps_only_recent_steps(log):
+    store = AccountStateStore.from_log(log, CONFIG)
+    store.flush()
+    last = int(log["step"].max())
+    for table in store.windows.values():
+        for window in table.values():
+            assert 0 < len(window) <= CONFIG.window_steps
+            assert all(last - CONFIG.window_steps < when <= last for when, *_ in window)
