@@ -9,12 +9,19 @@ the output directory: ``evasion_<strategy>.csv`` and ``.md`` with one row per
 setting, and ``evasion_<strategy>_run.json`` with the data source, seed,
 threshold, and strategy settings, so both strategies can share a directory.
 
+With ``--window-steps``, the stress test is repeated once per window length
+of the transfer aggregates (:mod:`fraud_detection.features.window`, 0 for
+none), refitting the model and threshold each time, and the results are
+written to ``evasion_<strategy>_window_ablation.csv``, ``.md``, and
+``_run.json`` with a leading ``window_steps`` index level.
+
 Usage::
 
     fraud-detection evasion --strategy amount-splitting --parts 1 2 4 8
     fraud-detection evasion --parts 1 2 4 --cap 200000 --synthetic-rows 50000
     fraud-detection evasion --strategy delayed-cash-out --delays 0 1 6 24
     fraud-detection evasion --strategy spread-splitting --parts 4 8 --steps 1 2 4
+    fraud-detection evasion --strategy spread-splitting --window-steps 0 6 24
 """
 
 from __future__ import annotations
@@ -239,6 +246,75 @@ def evasion_from_config(
     return EvasionOutput(strategy, result, threshold, len(edited), truncated)
 
 
+def window_ablation(
+    df: pd.DataFrame,
+    config: Config,
+    strategy: str,
+    windows: tuple[int, ...],
+    values: tuple[int, ...] | None = None,
+    cap: float | None = None,
+    steps: tuple[int, ...] | None = None,
+) -> pd.DataFrame:
+    """Repeat one stress test with and without the windowed transfer features.
+
+    Parameters
+    ----------
+    df, config, strategy, values, cap, steps
+        As for :func:`evasion_from_config`.
+    windows
+        Window lengths :math:`h` of the transfer aggregates, one refit each;
+        0 disables the group.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The tables of :func:`evasion_from_config` stacked under a leading
+        ``window_steps`` level, with the validation threshold of each refit
+        in a ``threshold`` column.
+    """
+    if not windows:
+        raise ValueError("windows must not be empty.")
+    tables = {}
+    for h in windows:
+        features = replace(config.features, window_steps=h)
+        output = evasion_from_config(
+            df, replace(config, features=features), strategy, values, cap, steps
+        )
+        tables[h] = output.table.assign(threshold=output.threshold)
+    return pd.concat(tables, names=["window_steps"])
+
+
+def save_window_ablation(
+    table: pd.DataFrame,
+    config: Config,
+    strategy: str,
+    output_dir: Path,
+    settings: dict[str, Any],
+    synthetic: bool = False,
+) -> dict[str, Path]:
+    """Write the ablation table and its run metadata."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stem = "evasion_" + strategy.replace("-", "_") + "_window_ablation"
+    paths = {
+        "csv": output_dir / f"{stem}.csv",
+        "markdown": output_dir / f"{stem}.md",
+        "run": output_dir / f"{stem}_run.json",
+    }
+    table.to_csv(paths["csv"])
+    paths["markdown"].write_text(markdown_table(table))
+    run = {
+        "package_version": __version__,
+        "synthetic_data": synthetic,
+        "seed": config.seed,
+        "model": config.model.name,
+        "strategy": strategy,
+        "settings": settings,
+        "threshold_strategy": config.evaluation.threshold_strategy,
+    }
+    paths["run"].write_text(json.dumps(run, indent=2) + "\n")
+    return paths
+
+
 def _setting_label(key: Setting) -> str:
     return ",".join(map(str, key)) if isinstance(key, tuple) else str(key)
 
@@ -335,6 +411,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         " are split further to respect it.",
     )
     parser.add_argument(
+        "--window-steps",
+        type=int,
+        nargs="+",
+        default=None,
+        metavar="H",
+        help="Repeat the test once per window length of the transfer aggregates"
+        " (0 for none) and write the window ablation table instead.",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -362,6 +447,15 @@ def _settings(args: argparse.Namespace) -> dict[str, Any]:
     return settings
 
 
+def _log_ablation(table: pd.DataFrame, markdown: Path) -> None:
+    recall = table["event_recall"].groupby(level="window_steps").min()
+    logger.info(
+        "Lowest event recall per window length: %s; table in %s",
+        ", ".join(f"h={h}: {r:.3f}" for h, r in recall.items()),
+        markdown,
+    )
+
+
 def run_from_args(args: argparse.Namespace) -> int:
     """Execute the ``evasion`` command from parsed arguments."""
     config = load_config(args.config)
@@ -370,19 +464,24 @@ def run_from_args(args: argparse.Namespace) -> int:
     df = load_dataset(config, args.synthetic_rows)
     settings = _settings(args)
     names = STRATEGIES[args.strategy]
+    values = tuple(settings[names[0]])
     steps = settings.get("steps")
-    output = evasion_from_config(
-        df,
-        config,
-        args.strategy,
-        tuple(settings[names[0]]),
-        args.cap,
-        None if steps is None else tuple(steps),
-    )
+    steps = None if steps is None else tuple(steps)
     target = args.output or config.paths.artifacts / "evasion"
-    paths = save_evasion(
-        output, config, target, settings, args.synthetic_rows is not None
-    )
+    synthetic = args.synthetic_rows is not None
+    if args.window_steps is not None:
+        windows = tuple(args.window_steps)
+        table = window_ablation(
+            df, config, args.strategy, windows, values, args.cap, steps
+        )
+        settings["window_steps"] = list(windows)
+        paths = save_window_ablation(
+            table, config, args.strategy, target, settings, synthetic
+        )
+        _log_ablation(table, paths["markdown"])
+        return 0
+    output = evasion_from_config(df, config, args.strategy, values, args.cap, steps)
+    paths = save_evasion(output, config, target, settings, synthetic)
     recall = output.table["event_recall"]
     logger.info(
         "Event recall at threshold %.4g: %s; table in %s",

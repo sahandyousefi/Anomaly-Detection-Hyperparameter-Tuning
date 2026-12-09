@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +20,7 @@ from fraud_detection.evaluation.evasion import (
     unchanged,
 )
 from fraud_detection.evaluation.events import NO_EVENT, event_detection, fraud_events
-from fraud_detection.evasion import evasion_from_config
+from fraud_detection.evasion import evasion_from_config, window_ablation
 from fraud_detection.features.build import build_features, feature_columns
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -315,3 +316,33 @@ def test_cli_spread_splitting(tmp_path: Path) -> None:
     assert table["events"].nunique() == 1
     markdown = (out / "evasion_spread_splitting.md").read_text()
     assert markdown.startswith("| parts | steps |")
+
+
+def test_window_ablation_refits_per_window_length(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    table = window_ablation(log, config, "amount-splitting", (0, 3), values=(1, 2))
+    assert table.index.names == ["window_steps", "parts"]
+    assert list(table.index) == [(0, 1), (0, 2), (3, 1), (3, 2)]
+    assert table["threshold"].notna().all()
+    assert table["events"].nunique() == 1
+    with pytest.raises(ValueError, match="windows"):
+        window_ablation(log, config, "amount-splitting", ())
+
+
+def test_cli_window_ablation(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    options = ["--strategy", "spread-splitting", "--parts", "4", "--steps", "2"]
+    assert cli.main(["evasion", *options, "--window-steps", "0", "6", *args]) == 0
+    stem = out / "evasion_spread_splitting_window_ablation"
+    run = json.loads(stem.with_name(stem.name + "_run.json").read_text())
+    assert run["settings"]["window_steps"] == [0, 6]
+    table = pd.read_csv(stem.with_suffix(".csv"), index_col=[0, 1, 2])
+    assert list(table.index.names) == ["window_steps", "parts", "steps"]
+    assert list(table.index) == [(0, 4, 2), (6, 4, 2)]
+    assert not (out / "evasion_spread_splitting.csv").exists()
