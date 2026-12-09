@@ -51,16 +51,21 @@ class FeaturesConfig:
     ``network_features`` adds the point-in-time features of
     :mod:`fraud_detection.features.network`. It defaults to off so that feature
     schemas saved before the group existed keep their meaning.
+    ``window_steps`` is the window :math:`h` of the transfer aggregates of
+    :mod:`fraud_detection.features.window`; zero disables them.
     """
 
     balance_features: bool = True
     history_length: int = 0
     history_roles: tuple[str, ...] = ("orig", "dest")
     network_features: bool = False
+    window_steps: int = 0
 
     def __post_init__(self) -> None:
         if self.history_length < 0:
             raise ConfigError("history_length must be non-negative.")
+        if self.window_steps < 0:
+            raise ConfigError("window_steps must be non-negative.")
         unknown = set(self.history_roles) - {"orig", "dest"}
         if unknown:
             raise ConfigError(f"Unknown history roles: {sorted(unknown)}.")

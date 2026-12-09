@@ -160,12 +160,17 @@ class FeatureSchema:
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-compatible representation, without the derived version."""
+        feature_config = {
+            **asdict(self.feature_config),
+            "history_roles": list(self.feature_config.history_roles),
+        }
+        # Omitted when off, so schemas saved before the window group keep
+        # their version
+        if not feature_config["window_steps"]:
+            del feature_config["window_steps"]
         return {
             "features": [asdict(spec) for spec in self.features],
-            "feature_config": {
-                **asdict(self.feature_config),
-                "history_roles": list(self.feature_config.history_roles),
-            },
+            "feature_config": feature_config,
             "time_column": self.time_column,
         }
 

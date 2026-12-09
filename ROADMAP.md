@@ -40,7 +40,8 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |-- report.py                  # Markdown report of a training run
 |   |-- data/                      # load.py, split.py, resample.py, synthetic.py,
 |   |                              # versioning.py, cost_weights.py
-|   |-- features/                  # build.py, network.py, sequence.py, state.py
+|   |-- features/                  # build.py, network.py, sequence.py, state.py,
+|   |                              # window.py
 |   |-- models/                    # base.py, baselines.py, gbm.py, unsupervised.py,
 |   |                              # autoencoder.py, neural.py, feedforward.py,
 |   |                              # sequence.py, hybrid.py
@@ -141,7 +142,8 @@ All earlier experiments assume that every transaction eventually receives a labe
 
 The evasion stress tests count a fraud event as detected when any of its rows is flagged, while every other result in the project is computed per row. A review team works events, not rows: a transfer and its cash-out are one theft, and a second alert on the same event adds review cost without adding recovery. The stress tests also show which evasions the point-in-time features cannot see by construction, such as parts of a transfer spread over consecutive steps. This phase reports results per event, adds features and training procedures aimed at the evasions found, and moves from transaction scores to a ranking of receiving accounts.
 
-- [ ] Rolling-window account aggregates: count and sum of outgoing transfers per originator and of incoming transfers per destination over the last $h$ steps, point-in-time, with property tests and an ablation under both splitting strategies
+- [ ] Rolling-window account aggregates, part 2: maintain the window aggregates in the account-state store, with a property test that streaming and batch features agree
+- [ ] Rolling-window account aggregates, part 3: ablation of the window features under amount splitting and spread splitting, with event recall per setting and per window length
 - [ ] Evasion-augmented training: the training fold is augmented with split copies of its fraudulent transfers, and clean and evasion test event recall are compared with the unaugmented model through a paired bootstrap over steps
 - [ ] Receiving-account ranking: aggregate transaction scores per destination account into an account score, and evaluate the ranking of mule accounts (accounts that received a fraudulent transfer) with account-level PR-AUC on the test fold
 - [ ] `docs/methodology.md` and model card sections on event-level evaluation, the new features, augmentation, and the account ranking, with their assumptions
@@ -260,3 +262,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-08: `docs/methodology.md` and model card sections on audit sampling, selective labels, and the evasion results, with their assumptions
 - [x] 2026-12-08: Event-level metrics in the training run: event recall, recall of the stolen amount, and the share of events flagged on the transfer hop, at the test threshold, in `metrics.json` and the run report
 - [x] 2026-12-09: Evasion stress test, spread splitting: the parts of each split transfer are placed on $s$ consecutive steps, so that later parts can see earlier ones through the point-in-time features, and event recall is reported per $(m, s)$
+- [x] 2026-12-09: Rolling-window account aggregates, part 1: count and sum of outgoing transfers per originator and of incoming transfers per destination over the last $h$ steps, point-in-time, behind `features.window_steps`, with property tests

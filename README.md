@@ -72,6 +72,7 @@ All features are row-level or point-in-time, and none uses labels, so they are c
 - **Row-level:** type indicators, cyclic hour of day, merchant-destination flag, $\log(1 + a_i)$, and an amount bin that includes the 200,000 rule limit.
 - **Point-in-time account aggregates:** for originator and destination, the count, mean, and standard deviation of earlier amounts and the time since the previous transaction, computed over $P(i) = \{ j : u(j) = u(i),\ \tau_j < \tau_i \}$. The ratio of the amount to the originator's prior mean is added.
 - **Point-in-time network features:** the number of distinct earlier senders to the destination, the share of its earlier inflows that were transfers, and the number of earlier inflows (all, and transfers only) to the originator, which marks accounts that receive money and then pay it out. Switched by `features.network_features`.
+- **Windowed transfer aggregates:** the count and sum of transfers sent by the originator and received by the destination in the $h$ steps before the current one, which register a burst of small transfers that a whole-history mean dilutes. Enabled by `features.window_steps` $= h > 0$; the account-state store of the scoring service does not maintain them yet.
 - **Balance reconciliation residuals:** the difference between the recorded new balance and the balance implied by the old balance and the amount, for both accounts. They are strongly predictive in PaySim, partly because of how the simulator records balances, and can be switched off with `features.balance_features: false` for an ablation.
 - **Account histories:** optionally, the $L$ most recent earlier transactions of each account as lag columns, used by the GRU model.
 
@@ -241,7 +242,7 @@ Notebooks 01 and 02 run on the PaySim file when it is present and on synthetic d
 |   |   feedback_loop.py, evasion.py
 |   |-- data/                   loading, split, resampling, cost weights, synthetic data,
 |   |                           pinning
-|   |-- features/               row-level, point-in-time, network, and history features
+|   |-- features/               row-level, point-in-time, network, window, and history features
 |   |-- models/                 common interface and model families
 |   |-- tuning/                 Optuna search, nested evaluation, study plots
 |   |-- evaluation/             metrics, costs, thresholds, calibration, comparison

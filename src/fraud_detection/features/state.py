@@ -103,6 +103,10 @@ class AccountStateStore:
         self, config: FeaturesConfig | None = None, time_column: str = "step"
     ) -> None:
         self.config = config or FeaturesConfig()
+        if self.config.window_steps > 0:
+            raise NotImplementedError(
+                "The account-state store does not yet maintain window features."
+            )
         self.time_column = time_column
         self.moments: dict[str, dict[str, AccountMoments]] = {
             role: {} for role in ACCOUNT_ROLES

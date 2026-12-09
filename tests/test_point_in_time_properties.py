@@ -12,7 +12,7 @@ from hypothesis import strategies as st
 from fraud_detection.config import FeaturesConfig
 from fraud_detection.features.build import build_features, feature_columns
 
-CONFIG = FeaturesConfig(history_length=2, network_features=True)
+CONFIG = FeaturesConfig(history_length=2, network_features=True, window_steps=2)
 FEATURES = feature_columns(CONFIG)
 CUTOFF = 4
 TYPES = ("CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER")
