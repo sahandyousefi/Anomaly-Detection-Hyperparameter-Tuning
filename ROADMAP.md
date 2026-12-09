@@ -141,7 +141,6 @@ All earlier experiments assume that every transaction eventually receives a labe
 
 The evasion stress tests count a fraud event as detected when any of its rows is flagged, while every other result in the project is computed per row. A review team works events, not rows: a transfer and its cash-out are one theft, and a second alert on the same event adds review cost without adding recovery. The stress tests also show which evasions the point-in-time features cannot see by construction, such as parts of a transfer spread over consecutive steps. This phase reports results per event, adds features and training procedures aimed at the evasions found, and moves from transaction scores to a ranking of receiving accounts.
 
-- [ ] Evasion stress test, spread splitting: the parts of each split transfer are placed on $s$ consecutive steps, so that later parts can see earlier ones through the point-in-time features, and event recall is reported per $(m, s)$
 - [ ] Rolling-window account aggregates: count and sum of outgoing transfers per originator and of incoming transfers per destination over the last $h$ steps, point-in-time, with property tests and an ablation under both splitting strategies
 - [ ] Evasion-augmented training: the training fold is augmented with split copies of its fraudulent transfers, and clean and evasion test event recall are compared with the unaugmented model through a paired bootstrap over steps
 - [ ] Receiving-account ranking: aggregate transaction scores per destination account into an account score, and evaluate the ranking of mule accounts (accounts that received a fraudulent transfer) with account-level PR-AUC on the test fold
@@ -260,3 +259,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-08: Evasion stress test, delayed cash-out: the cash-out of each transfer-then-cash-out pair is delayed by $d$ steps, and recall at the validation threshold is reported per $d$
 - [x] 2026-12-08: `docs/methodology.md` and model card sections on audit sampling, selective labels, and the evasion results, with their assumptions
 - [x] 2026-12-08: Event-level metrics in the training run: event recall, recall of the stolen amount, and the share of events flagged on the transfer hop, at the test threshold, in `metrics.json` and the run report
+- [x] 2026-12-09: Evasion stress test, spread splitting: the parts of each split transfer are placed on $s$ consecutive steps, so that later parts can see earlier ones through the point-in-time features, and event recall is reported per $(m, s)$

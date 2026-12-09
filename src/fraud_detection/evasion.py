@@ -14,6 +14,7 @@ Usage::
     fraud-detection evasion --strategy amount-splitting --parts 1 2 4 8
     fraud-detection evasion --parts 1 2 4 --cap 200000 --synthetic-rows 50000
     fraud-detection evasion --strategy delayed-cash-out --delays 0 1 6 24
+    fraud-detection evasion --strategy spread-splitting --parts 4 8 --steps 1 2 4
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from fraud_detection import __version__
@@ -33,12 +35,14 @@ from fraud_detection.data.resample import prepare_modeling_folds
 from fraud_detection.data.split import TimeSplit, time_split
 from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.evasion import (
+    PerturbedLog,
     delay_cash_outs,
     evaluate_perturbations,
     fraud_events,
     fraud_transfers_in,
     paired_cash_outs,
     split_transfers,
+    spread_parts,
 )
 from fraud_detection.evaluation.thresholds import select_threshold
 from fraud_detection.features.build import build_features, feature_columns
@@ -48,14 +52,19 @@ from fraud_detection.train import DEFAULT_CONFIG, load_dataset
 
 logger = logging.getLogger(__name__)
 
-STRATEGIES: dict[str, str] = {
-    "amount-splitting": "parts",
-    "delayed-cash-out": "delay",
+STRATEGIES: dict[str, tuple[str, ...]] = {
+    "amount-splitting": ("parts",),
+    "delayed-cash-out": ("delay",),
+    "spread-splitting": ("parts", "steps"),
 }
 DEFAULT_VALUES: dict[str, tuple[int, ...]] = {
     "amount-splitting": (1, 2, 4, 8),
     "delayed-cash-out": (0, 1, 6, 24),
+    "spread-splitting": (2, 4, 8),
 }
+DEFAULT_SPREAD_STEPS: tuple[int, ...] = (1, 2, 4)
+
+Setting = int | tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -73,15 +82,18 @@ class EvasionOutput:
     edited_rows
         Number of test rows the strategy edits.
     truncated
-        For ``delayed-cash-out``, the number of cash-outs per delay that were
-        placed on the last step instead of their full delay; empty otherwise.
+        Number of edited events per setting that did not receive the full
+        edit because the test fold ended: cash-outs placed on the last test
+        step for ``delayed-cash-out``, and transfers whose parts were
+        compressed at the first test step for ``spread-splitting``. Empty for
+        ``amount-splitting``.
     """
 
     strategy: str
     table: pd.DataFrame
     threshold: float
     edited_rows: int
-    truncated: dict[int, int] = field(default_factory=dict)
+    truncated: dict[Setting, int] = field(default_factory=dict)
 
 
 def _fit_reference(
@@ -108,12 +120,48 @@ def _fit_reference(
     return model, choice.threshold, split
 
 
+def _spread_truncations(
+    df: pd.DataFrame,
+    perturbed: PerturbedLog,
+    transfers: pd.Index,
+    n_steps: int,
+    first_step: int,
+    time_column: str,
+) -> int:
+    parts = perturbed.source.value_counts().reindex(transfers)
+    spread = np.minimum(n_steps, parts.to_numpy())
+    start = df.loc[transfers, time_column].to_numpy() - spread + 1
+    return int((start < first_step).sum())
+
+
+def _spread_logs(
+    df: pd.DataFrame,
+    transfers: pd.Index,
+    parts: tuple[int, ...],
+    steps: tuple[int, ...],
+    cap: float | None,
+    first_step: int,
+    time_column: str,
+) -> tuple[dict[Setting, PerturbedLog], dict[Setting, int]]:
+    logs: dict[Setting, PerturbedLog] = {}
+    truncated: dict[Setting, int] = {}
+    for m in parts:
+        split = split_transfers(df, transfers, m, cap)
+        for s in steps:
+            logs[(m, s)] = spread_parts(split, s, first_step, time_column)
+            truncated[(m, s)] = _spread_truncations(
+                df, split, transfers, s, first_step, time_column
+            )
+    return logs, truncated
+
+
 def evasion_from_config(
     df: pd.DataFrame,
     config: Config,
     strategy: str = "amount-splitting",
     values: tuple[int, ...] | None = None,
     cap: float | None = None,
+    steps: tuple[int, ...] | None = None,
 ) -> EvasionOutput:
     """Fit the detector and score the test fold under one evasion strategy.
 
@@ -131,16 +179,21 @@ def evasion_from_config(
         steps. Defaults to :data:`DEFAULT_VALUES`. One part without a cap,
         and a delay of 0, leave the log unchanged.
     cap
-        Largest amount of a part for ``amount-splitting``, or ``None``.
+        Largest amount of a part for the splitting strategies, or ``None``.
+    steps
+        Numbers of consecutive steps the parts occupy, for
+        ``spread-splitting``; crossed with ``values``. Defaults to
+        :data:`DEFAULT_SPREAD_STEPS`.
 
     Returns
     -------
     EvasionOutput
-        Results indexed by the strategy parameter.
+        Results indexed by the strategy parameters.
     """
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown evasion strategy: {strategy!r}.")
     values = DEFAULT_VALUES[strategy] if values is None else values
+    steps = DEFAULT_SPREAD_STEPS if steps is None else steps
     seed_everything(config.seed)
     time_column = config.data.time_column
     target = config.data.target
@@ -149,18 +202,24 @@ def evasion_from_config(
     model, threshold, split = _fit_reference(table, config, features)
     bounds = split.boundaries
     transfers = fraud_transfers_in(df, bounds, target, time_column)
-    truncated: dict[int, int] = {}
+    truncated: dict[Setting, int] = {}
+    logs: dict[Setting, PerturbedLog]
     if strategy == "amount-splitting":
         edited = transfers
         logs = {m: split_transfers(df, transfers, m, cap) for m in values}
+    elif strategy == "spread-splitting":
+        edited = transfers
+        logs, truncated = _spread_logs(
+            df, transfers, values, steps, cap, bounds.test_start, time_column
+        )
     else:
         edited = paired_cash_outs(df, transfers, target, time_column)
-        steps = df.loc[edited, time_column]
+        moved = df.loc[edited, time_column]
         logs = {
             d: delay_cash_outs(df, edited, d, bounds.test_end, time_column)
             for d in values
         }
-        truncated = {d: int((steps + d > bounds.test_end).sum()) for d in values}
+        truncated = {d: int((moved + d > bounds.test_end).sum()) for d in values}
     result = evaluate_perturbations(
         model,
         threshold,
@@ -172,8 +231,16 @@ def evasion_from_config(
         target,
         time_column,
     )
-    result.index.name = STRATEGIES[strategy]
+    names = STRATEGIES[strategy]
+    if len(names) > 1:
+        result.index = pd.MultiIndex.from_tuples(result.index, names=names)
+    else:
+        result.index.name = names[0]
     return EvasionOutput(strategy, result, threshold, len(edited), truncated)
+
+
+def _setting_label(key: Setting) -> str:
+    return ",".join(map(str, key)) if isinstance(key, tuple) else str(key)
 
 
 def save_evasion(
@@ -205,7 +272,9 @@ def save_evasion(
         "edited_test_rows": output.edited_rows,
     }
     if output.truncated:
-        run["truncated_delays"] = {str(k): v for k, v in output.truncated.items()}
+        delayed = output.strategy == "delayed-cash-out"
+        key = "truncated_delays" if delayed else "truncated_spreads"
+        run[key] = {_setting_label(k): v for k, v in output.truncated.items()}
     paths["run"].write_text(json.dumps(run, indent=2) + "\n")
     return paths
 
@@ -236,8 +305,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         nargs="+",
         default=None,
         metavar="M",
-        help="Minimum parts per fraudulent transfer, for amount-splitting"
-        f" (default: {list(DEFAULT_VALUES['amount-splitting'])}).",
+        help="Minimum parts per fraudulent transfer, for the splitting strategies"
+        f" (default: {list(DEFAULT_VALUES['amount-splitting'])}, or"
+        f" {list(DEFAULT_VALUES['spread-splitting'])} for spread-splitting).",
+    )
+    parser.add_argument(
+        "--steps",
+        type=int,
+        nargs="+",
+        default=None,
+        metavar="S",
+        help="Consecutive steps the parts occupy, for spread-splitting"
+        f" (default: {list(DEFAULT_SPREAD_STEPS)}).",
     )
     parser.add_argument(
         "--delays",
@@ -252,8 +331,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--cap",
         type=float,
         default=None,
-        help="Largest amount of a part for amount-splitting; transfers are split"
-        " further to respect it.",
+        help="Largest amount of a part for the splitting strategies; transfers"
+        " are split further to respect it.",
     )
     parser.add_argument(
         "--output",
@@ -270,28 +349,47 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _settings(args: argparse.Namespace) -> dict[str, Any]:
+    splitting = args.strategy != "delayed-cash-out"
+    given = args.parts if splitting else args.delays
+    values = DEFAULT_VALUES[args.strategy] if given is None else tuple(given)
+    settings: dict[str, Any] = {STRATEGIES[args.strategy][0]: list(values)}
+    if args.strategy == "spread-splitting":
+        steps = DEFAULT_SPREAD_STEPS if args.steps is None else tuple(args.steps)
+        settings["steps"] = list(steps)
+    if splitting:
+        settings["cap"] = args.cap
+    return settings
+
+
 def run_from_args(args: argparse.Namespace) -> int:
     """Execute the ``evasion`` command from parsed arguments."""
     config = load_config(args.config)
     if args.params is not None:
         config = replace(config, model=load_model_override(args.params))
     df = load_dataset(config, args.synthetic_rows)
-    given = args.parts if args.strategy == "amount-splitting" else args.delays
-    values = DEFAULT_VALUES[args.strategy] if given is None else tuple(given)
-    output = evasion_from_config(df, config, args.strategy, values, args.cap)
-    settings: dict[str, Any] = {STRATEGIES[args.strategy]: list(values)}
-    if args.strategy == "amount-splitting":
-        settings["cap"] = args.cap
+    settings = _settings(args)
+    names = STRATEGIES[args.strategy]
+    steps = settings.get("steps")
+    output = evasion_from_config(
+        df,
+        config,
+        args.strategy,
+        tuple(settings[names[0]]),
+        args.cap,
+        None if steps is None else tuple(steps),
+    )
     target = args.output or config.paths.artifacts / "evasion"
     paths = save_evasion(
         output, config, target, settings, args.synthetic_rows is not None
     )
-    name = STRATEGIES[args.strategy]
     recall = output.table["event_recall"]
     logger.info(
         "Event recall at threshold %.4g: %s; table in %s",
         output.threshold,
-        ", ".join(f"{name}={v}: {r:.3f}" for v, r in recall.items()),
+        ", ".join(
+            f"{'/'.join(names)}={_setting_label(v)}: {r:.3f}" for v, r in recall.items()
+        ),
         paths["markdown"],
     )
     return 0

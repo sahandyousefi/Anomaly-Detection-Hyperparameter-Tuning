@@ -15,6 +15,7 @@ from fraud_detection.evaluation.evasion import (
     fraud_transfers_in,
     paired_cash_outs,
     split_transfers,
+    spread_parts,
     unchanged,
 )
 from fraud_detection.evaluation.events import NO_EVENT, event_detection, fraud_events
@@ -241,3 +242,76 @@ def test_cli_delayed_cash_out(tmp_path: Path) -> None:
     assert list(table.index) == [0, 3, 500]
     assert table["fraud_rows"].nunique() == 1
     assert table["events"].nunique() == 1
+
+
+def test_spread_places_parts_on_consecutive_steps_ending_at_the_transfer():
+    df = pd.DataFrame(
+        [
+            _row(step=1, type="PAYMENT", nameDest="M1", isFraud=0),
+            _row(step=5, amount=800.0, oldbalanceOrg=800.0),
+            _row(step=5, type="CASH_OUT", nameOrig="C2", nameDest="C9"),
+        ]
+    )
+    perturbed = spread_parts(split_transfers(df, [1], 4), 2)
+    parts = perturbed.log[perturbed.source == 1]
+    assert parts["step"].tolist() == [4, 4, 5, 5]
+    assert parts["amount"].sum() == pytest.approx(800.0)
+    assert perturbed.log["step"].is_monotonic_increasing
+    # The cash-out stays on the step of the last part
+    cash_out = perturbed.log[perturbed.log["type"] == "CASH_OUT"]
+    assert cash_out["step"].tolist() == [5]
+
+
+def test_spread_is_capped_by_parts_and_first_step():
+    df = pd.DataFrame([_row(step=3, amount=900.0, oldbalanceOrg=900.0)])
+    split = split_transfers(df, [0], 3)
+    assert spread_parts(split, 10).log["step"].tolist() == [3, 3, 3]
+    assert spread_parts(split, 10, first_step=0).log["step"].tolist() == [1, 2, 3]
+    assert spread_parts(split, 3, first_step=2).log["step"].tolist() == [2, 2, 3]
+    with pytest.raises(ValueError, match="n_steps"):
+        spread_parts(split, 0)
+
+
+def test_one_step_spread_equals_amount_splitting(log):
+    rows = log.index[(log["isFraud"] == 1) & (log["type"] == "TRANSFER")]
+    split = split_transfers(log, rows, 4)
+    spread = spread_parts(split, 1)
+    pd.testing.assert_frame_equal(spread.log, split.log)
+    assert spread.source.equals(split.source)
+
+
+def test_spread_parts_see_earlier_parts():
+    df = pd.DataFrame(
+        [
+            _row(step=4, amount=600.0, oldbalanceOrg=600.0),
+            _row(step=6, type="PAYMENT", nameDest="M1", isFraud=0),
+        ]
+    )
+    network = FeaturesConfig(network_features=True)
+    same_step = build_features(split_transfers(df, [0], 3).log, network)
+    split = split_transfers(df, [0], 3)
+    spread = build_features(spread_parts(split, 3, first_step=0).log, network)
+    column = "dest_prior_distinct_senders"
+    assert same_step.loc[same_step["type"] == "TRANSFER", column].max() == 0
+    assert spread.loc[spread["type"] == "TRANSFER", column].max() == 1
+
+
+def test_cli_spread_splitting(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    strategy = ["--strategy", "spread-splitting", "--parts", "4", "--steps", "1", "3"]
+    assert cli.main(["evasion", *strategy, *args]) == 0
+    run = json.loads((out / "evasion_spread_splitting_run.json").read_text())
+    assert run["settings"] == {"parts": [4], "steps": [1, 3], "cap": None}
+    assert run["truncated_spreads"]["4,1"] == 0
+    table = pd.read_csv(out / "evasion_spread_splitting.csv", index_col=[0, 1])
+    assert list(table.index.names) == ["parts", "steps"]
+    assert list(table.index) == [(4, 1), (4, 3)]
+    assert table["fraud_rows"].nunique() == 1
+    assert table["events"].nunique() == 1
+    markdown = (out / "evasion_spread_splitting.md").read_text()
+    assert markdown.startswith("| parts | steps |")

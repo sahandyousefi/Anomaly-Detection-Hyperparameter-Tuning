@@ -19,6 +19,18 @@ Amount splitting
     zero destination balances that PaySim records for fraudulent transfers
     stay zero. The cash-out of the receiving account is left unchanged.
 
+Spread splitting
+    The :math:`k` parts of a transfer split as above are placed on
+    :math:`s' = \min(s, k)` consecutive steps ending at the step :math:`t` of
+    the transfer, part :math:`j \in \{0, \dots, k - 1\}` on step
+    :math:`t - s' + 1 + \lfloor j s' / k \rfloor`, so every step carries at
+    least one part and the paired cash-out still follows the full inflow.
+    Steps before the first step of the test fold are replaced by that step, so
+    no part leaves the fold. Parts on earlier steps are visible to the
+    point-in-time features of the later parts and of the cash-out, which a
+    split within one step is not; with :math:`s = 1` the edit equals amount
+    splitting.
+
 Delayed cash-out
     The cash-out paired with each fraudulent test transfer is moved from step
     :math:`t` to :math:`\min(t + d, T)`, where :math:`T` is the last step of
@@ -30,7 +42,7 @@ Delayed cash-out
     cash-out recall; the test measures which effect dominates for a given
     model. Amounts and balances are unchanged.
 
-Both strategies are evaluated per fraud event, defined as a fraudulent
+All strategies are evaluated per fraud event, defined as a fraudulent
 transfer together with the cash-out of its receiving account in the same step
 of the unedited log (:mod:`fraud_detection.evaluation.events`): an event is
 detected when at least one of its rows in the test fold is flagged. Splitting
@@ -157,6 +169,52 @@ def split_transfers(
         log.loc[edited, old] = np.round(start + change * share_before, 2)[edited]
         log.loc[edited, new] = np.round(start + change * share_after, 2)[edited]
     return PerturbedLog(log, source)
+
+
+def spread_parts(
+    perturbed: PerturbedLog,
+    n_steps: int,
+    first_step: int | None = None,
+    time_column: str = "step",
+) -> PerturbedLog:
+    """Place the parts of each split transfer on consecutive earlier steps.
+
+    Parameters
+    ----------
+    perturbed
+        Output of :func:`split_transfers`; rows that share a source label
+        are the parts of one transfer and are contiguous.
+    n_steps
+        Number of consecutive steps the parts occupy, at least 1; capped at
+        the number of parts of each transfer.
+    first_step
+        Earliest step a part may take; defaults to the first step of the
+        log. Parts that would precede it are placed on it.
+    time_column
+        Step column.
+
+    Returns
+    -------
+    PerturbedLog
+        Log re-sorted by step (stable), with only the step of the parts
+        changed. The last part of every transfer keeps the original step.
+    """
+    if n_steps < 1:
+        raise ValueError("n_steps must be at least 1.")
+    log = perturbed.log
+    source = pd.Series(np.arange(len(log)), index=perturbed.source)
+    groups = source.groupby(level=0, sort=False)
+    part = groups.cumcount().to_numpy()
+    k = groups.transform("size").to_numpy()
+    spread = np.minimum(n_steps, k)
+    steps = log[time_column].to_numpy().copy()
+    limit = int(steps.min()) if first_step is None else first_step
+    offset = spread - 1 - (part * spread) // k
+    steps = np.where(k > 1, np.maximum(steps - offset, np.minimum(steps, limit)), steps)
+    order = np.argsort(steps, kind="stable")
+    edited = log.iloc[order].reset_index(drop=True)
+    edited[time_column] = steps[order].astype(log[time_column].dtype)
+    return PerturbedLog(edited, perturbed.source[order])
 
 
 def paired_cash_outs(
