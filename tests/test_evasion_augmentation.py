@@ -10,6 +10,7 @@ from fraud_detection import cli
 from fraud_detection.config import load_config
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evasion_augmentation import (
+    MODELS,
     AugmentationSettings,
     augmentation_from_config,
 )
@@ -38,26 +39,40 @@ def output(log, config):
     return augmentation_from_config(log, config, settings)
 
 
-def test_both_test_logs_share_the_same_events(output):
+def test_every_model_is_scored_on_both_test_logs(output):
     table = output.table
-    assert list(table.index) == ["clean", "evasion"]
-    assert table.index.name == "test_log"
+    assert table.index.names == ["test_log", "model"]
+    assert list(table.index) == [
+        (log, model) for log in ("clean", "evasion") for model in MODELS
+    ]
     assert table["events"].nunique() == 1
     assert (table["events"] > 0).all()
 
 
 def test_difference_is_the_gap_in_event_recall(output):
     table = output.table
-    gap = table["event_recall_augmented"] - table["event_recall_reference"]
-    pd.testing.assert_series_equal(table["recall_difference"], gap, check_names=False)
-    assert (table["lower"] <= table["recall_difference"] + 1e-12).all()
-    assert (table["recall_difference"] <= table["upper"] + 1e-12).all()
-    assert table["share_not_positive"].between(0, 1).all()
+    assert table.xs("reference", level="model")["recall_difference"].isna().all()
+    for log in ("clean", "evasion"):
+        rows = table.loc[log]
+        gap = rows["event_recall"] - rows.loc["reference", "event_recall"]
+        for model in ("augmented", "augmented_weighted"):
+            assert rows.loc[model, "recall_difference"] == pytest.approx(gap[model])
+            assert (
+                rows.loc[model, "lower"] - 1e-12
+                <= rows.loc[model, "recall_difference"]
+                <= rows.loc[model, "upper"] + 1e-12
+            )
+            assert 0 <= rows.loc[model, "share_not_positive"] <= 1
+
+
+def test_weighting_changes_the_fit(output):
+    thresholds = output.thresholds
+    assert thresholds["augmented"] != thresholds["augmented_weighted"]
 
 
 def test_copies_and_thresholds_are_reported(output):
     assert output.copies > 0
-    assert set(output.thresholds) == {"reference", "augmented"}
+    assert set(output.thresholds) == set(MODELS)
 
 
 def test_without_resamples_no_interval_is_computed(log, config):
@@ -66,7 +81,8 @@ def test_without_resamples_no_interval_is_computed(log, config):
     settings = AugmentationSettings(parts=2)
     table = augmentation_from_config(log, plain, settings).table
     assert "lower" not in table.columns
-    assert table["recall_difference"].notna().all()
+    augmented = table.drop(index="reference", level="model")
+    assert augmented["recall_difference"].notna().all()
 
 
 def test_cli_writes_outputs(tmp_path: Path) -> None:
@@ -89,7 +105,8 @@ def test_cli_writes_outputs(tmp_path: Path) -> None:
         "cap": None,
     }
     assert run["training_copies"] > 0
-    table = pd.read_csv(out / "evasion_augmentation.csv", index_col="test_log")
-    assert list(table.index) == ["clean", "evasion"]
+    table = pd.read_csv(out / "evasion_augmentation.csv", index_col=[0, 1])
+    assert list(table.index.names) == ["test_log", "model"]
+    assert len(table) == 2 * len(MODELS)
     markdown = (out / "evasion_augmentation.md").read_text()
-    assert markdown.startswith("| test_log |")
+    assert markdown.startswith("| test_log | model |")

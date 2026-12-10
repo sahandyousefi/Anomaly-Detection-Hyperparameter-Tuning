@@ -9,7 +9,7 @@ import yaml
 
 from fraud_detection import cli
 from fraud_detection.config import FeaturesConfig, SplitConfig, load_config
-from fraud_detection.data.split import compute_step_boundaries
+from fraud_detection.data.split import compute_step_boundaries, time_split
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.evasion import (
     delay_cash_outs,
@@ -20,7 +20,11 @@ from fraud_detection.evaluation.evasion import (
     unchanged,
 )
 from fraud_detection.evaluation.events import NO_EVENT, event_detection, fraud_events
-from fraud_detection.evasion import evasion_from_config, window_ablation
+from fraud_detection.evasion import (
+    evasion_from_config,
+    fit_on_split,
+    window_ablation,
+)
 from fraud_detection.features.build import build_features, feature_columns
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -346,3 +350,20 @@ def test_cli_window_ablation(tmp_path: Path) -> None:
     assert list(table.index.names) == ["window_steps", "parts", "steps"]
     assert list(table.index) == [(0, 4, 2), (6, 4, 2)]
     assert not (out / "evasion_spread_splitting.csv").exists()
+
+
+def test_fit_on_split_applies_row_weights(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    table = build_features(log, config.features)
+    split = time_split(table, config.split)
+    features = feature_columns(config.features)
+    weights = pd.Series(1.0, index=split.train.index)
+    plain = fit_on_split(split, config, features)
+    unit = fit_on_split(split, config, features, weights)
+    assert unit[1] == pytest.approx(plain[1])
+    with pytest.raises(ValueError, match="every training row"):
+        fit_on_split(split, config, features, weights.iloc[:10])
+    smote = replace(config, resampling=replace(config.resampling, method="smote"))
+    with pytest.raises(ValueError, match="SMOTE"):
+        fit_on_split(split, smote, features, weights)

@@ -1,26 +1,29 @@
 r"""Evasion-augmented training driven by a configuration file.
 
-Fits the configured model twice on the same chronological folds: once on the
-training fold as observed (the reference), and once on the training fold
-augmented with split and spread copies of its fraudulent transfers
-(:mod:`fraud_detection.evaluation.augmentation`). Each model gets its own
-threshold on the unedited validation fold. Both are then scored on two
-versions of the test fold: the clean log, and the log in which every
-fraudulent test transfer is split and spread with the test settings
-(:mod:`fraud_detection.evaluation.evasion`).
+Fits the configured model three times on the same chronological folds: on
+the training fold as observed (``reference``), on the training fold augmented
+with split and spread copies of its fraudulent transfers (``augmented``,
+:mod:`fraud_detection.evaluation.augmentation`), and on the same augmented
+fold with each of the :math:`k` parts of a transfer weighted :math:`1 / k`
+(``augmented_weighted``), so that the copies add the weight of one row per
+transfer. Each model gets its own threshold on the unedited validation fold.
+All are then scored on two versions of the test fold: the clean log, and the
+log in which every fraudulent test transfer is split and spread with the test
+settings (:mod:`fraud_detection.evaluation.evasion`).
 
-For each version, the event recall of the two models is compared over the
-same fraud events with a paired block bootstrap
+For each version, the event recall of each augmented model is compared with
+the reference over the same fraud events with a paired block bootstrap
 (:func:`~fraud_detection.evaluation.uncertainty.paired_recall_difference`),
 each event assigned to the step of its transfer in the unedited log. A
 positive difference on the evasion log with a difference near zero on the
 clean log means the copies teach the evasion without costing detection of
 the observed pattern; the alert counts show what the gain costs in review
-work.
+work. A gain that remains under the weighted copies is due to the pattern
+rather than to the extra positive weight.
 
 Written to the output directory: ``evasion_augmentation.csv`` and ``.md``
-with one row per test log, and ``evasion_augmentation_run.json`` with the
-data source, seed, thresholds, number of copies, and settings.
+with one row per test log and model, and ``evasion_augmentation_run.json``
+with the data source, seed, thresholds, number of copies, and settings.
 
 Usage::
 
@@ -47,6 +50,7 @@ from fraud_detection.data.split import StepBoundaries, time_split
 from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.augmentation import (
     augment_training_fold,
+    copy_row_weights,
     evasion_copies,
 )
 from fraud_detection.evaluation.evasion import (
@@ -67,7 +71,8 @@ from fraud_detection.train import DEFAULT_CONFIG, load_dataset
 
 logger = logging.getLogger(__name__)
 
-MODELS: tuple[str, ...] = ("reference", "augmented")
+REFERENCE = "reference"
+MODELS: tuple[str, ...] = (REFERENCE, "augmented", "augmented_weighted")
 
 
 @dataclass(frozen=True)
@@ -98,7 +103,8 @@ class AugmentationOutput:
     Attributes
     ----------
     table
-        One row per test log (``clean``, ``evasion``).
+        One row per test log (``clean``, ``evasion``) and model of
+        :data:`MODELS`.
     thresholds
         Validation threshold of each model.
     copies
@@ -118,6 +124,28 @@ def _test_rows(
     return table.loc[test], source[test]
 
 
+def _recall_difference(
+    detected: pd.Series, reference: pd.Series, event_steps: pd.Series, config: Config
+) -> dict[str, float]:
+    resamples = config.evaluation.bootstrap_resamples
+    if resamples == 0:
+        return {"recall_difference": float(detected.mean() - reference.mean())}
+    diff = paired_recall_difference(
+        detected.to_numpy(),
+        reference.to_numpy(),
+        event_steps.reindex(reference.index).to_numpy(),
+        resamples,
+        config.evaluation.confidence_level,
+        config.seed,
+    )
+    return {
+        "recall_difference": diff.interval.estimate,
+        "lower": diff.interval.lower,
+        "upper": diff.interval.upper,
+        "share_not_positive": diff.share_not_positive,
+    }
+
+
 def _compare_on_log(
     fold: pd.DataFrame,
     events: np.ndarray,
@@ -126,36 +154,28 @@ def _compare_on_log(
     features: list[str],
     target: str,
     config: Config,
-) -> dict[str, float]:
+) -> dict[str, dict[str, float]]:
     y = fold[target].to_numpy()
-    row: dict[str, float] = {}
+    rows: dict[str, dict[str, float]] = {}
     detected = {}
     for name, (model, threshold) in models.items():
         scores = np.asarray(model.predict_scores(fold[features]))
         decisions = apply_threshold(scores, threshold)
         detected[name] = detected_events(events, decisions)
-        row[f"alerts_{name}"] = int(decisions.sum())
-        row[f"pr_auc_{name}"] = pr_auc(y, scores) if 0 < y.sum() < len(y) else math.nan
-        row[f"event_recall_{name}"] = float(detected[name].mean())
-    reference, augmented = detected["reference"], detected["augmented"]
-    row = {"events": len(reference), **row}
-    resamples = config.evaluation.bootstrap_resamples
-    if resamples > 0:
-        diff = paired_recall_difference(
-            augmented.to_numpy(),
-            reference.to_numpy(),
-            event_steps.reindex(reference.index).to_numpy(),
-            resamples,
-            config.evaluation.confidence_level,
-            config.seed,
-        )
-        row["recall_difference"] = diff.interval.estimate
-        row["lower"] = diff.interval.lower
-        row["upper"] = diff.interval.upper
-        row["share_not_positive"] = diff.share_not_positive
-    else:
-        row["recall_difference"] = float(augmented.mean() - reference.mean())
-    return row
+        rows[name] = {
+            "events": len(detected[name]),
+            "alerts": int(decisions.sum()),
+            "pr_auc": pr_auc(y, scores) if 0 < y.sum() < len(y) else math.nan,
+            "event_recall": float(detected[name].mean()),
+        }
+    for name in models:
+        if name != REFERENCE:
+            rows[name].update(
+                _recall_difference(
+                    detected[name], detected[REFERENCE], event_steps, config
+                )
+            )
+    return rows
 
 
 def augmentation_from_config(
@@ -179,10 +199,10 @@ def augmentation_from_config(
     Returns
     -------
     AugmentationOutput
-        One row per test log with the events, alerts, PR-AUC, and event
-        recall of both models, and the recall difference (augmented minus
-        reference) with its interval and the share of replicates in which
-        the augmented model is not better.
+        One row per test log and model with the events, alerts, PR-AUC, and
+        event recall, and for the augmented models the recall difference
+        from the reference with its interval and the share of replicates in
+        which the augmented model is not better.
     """
     settings = settings or AugmentationSettings()
     seed_everything(config.seed)
@@ -206,9 +226,11 @@ def augmentation_from_config(
         time_column,
     )
     augmented = augment_training_fold(split, copies, time_column)
+    weights = copy_row_weights(split, copies)
     models = {
-        "reference": fit_on_split(split, config, features),
+        REFERENCE: fit_on_split(split, config, features),
         "augmented": fit_on_split(augmented, config, features),
+        "augmented_weighted": fit_on_split(augmented, config, features, weights),
     }
 
     bounds = split.boundaries
@@ -230,7 +252,7 @@ def augmentation_from_config(
     for key, (features_table, perturbed) in logs.items():
         source = df.index if perturbed is None else perturbed.source
         fold, fold_source = _test_rows(features_table, source, bounds, time_column)
-        rows[key] = _compare_on_log(
+        per_model = _compare_on_log(
             fold,
             events.reindex(fold_source).to_numpy(),
             event_steps,
@@ -239,8 +261,9 @@ def augmentation_from_config(
             target,
             config,
         )
+        rows.update({(key, name): row for name, row in per_model.items()})
     result = pd.DataFrame.from_dict(rows, orient="index")
-    result.index.name = "test_log"
+    result.index.names = ["test_log", "model"]
     thresholds = {name: models[name][1] for name in MODELS}
     return AugmentationOutput(result, thresholds, len(copies))
 
@@ -360,12 +383,10 @@ def run_from_args(args: argparse.Namespace) -> int:
     paths = save_augmentation(
         output, config, target, settings, args.synthetic_rows is not None
     )
-    difference = output.table["recall_difference"]
+    difference = output.table["recall_difference"].dropna()
     logger.info(
-        "Event recall difference, augmented minus reference: clean %.3f, "
-        "evasion %.3f; table in %s",
-        difference["clean"],
-        difference["evasion"],
+        "Event recall difference from the reference: %s; table in %s",
+        ", ".join(f"{log}/{model} {d:.3f}" for (log, model), d in difference.items()),
         paths["markdown"],
     )
     return 0

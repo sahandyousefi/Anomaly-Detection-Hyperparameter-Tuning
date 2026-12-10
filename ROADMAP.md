@@ -149,7 +149,6 @@ The evasion stress tests count a fraud event as detected when any of its rows is
 
 Phase 14 trains on one evasion edit and tests on the same edit, which is the most favourable case, and leaves open whether a gain comes from the new pattern or from the extra positive weight of the copies. The stress tests apply one strategy at a time, although an adversary can combine them, and the account ranking is reported without a sampling interval. This phase separates the two effects of augmentation, measures how far it generalises to edits it was not trained on, combines strategies, and adds intervals at the account level.
 
-- [ ] Copy weighting: give each part of a split training transfer the weight $1/k$, so that each transfer adds the weight of one row, and compare weighted and unweighted augmentation with the reference model
 - [ ] Generalisation grid: augmentation with one training edit $(m, s)$ evaluated on a grid of test edits $(m', s')$, with the event recall difference and its paired interval per cell
 - [ ] Randomised training edits: draw $m$ and $s$ per training transfer from given sets, and evaluate on the same grid as the fixed edits
 - [ ] Combined evasion: spread splitting together with a delayed cash-out, scored at the fixed threshold, with event recall per $(m, s, d)$
@@ -277,3 +276,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-10: Evasion-augmented training, part 2: `evasion-augmentation` command fitting the model with and without the copies, and comparing clean and evasion test event recall through a paired bootstrap over steps
 - [x] 2026-12-10: Receiving-account ranking: aggregate transaction scores per destination account into an account score, and evaluate the ranking of mule accounts (accounts that received a fraudulent transfer) with account-level PR-AUC on the test fold
 - [x] 2026-12-10: `docs/methodology.md` and model card sections on event-level evaluation, the new features, augmentation, and the account ranking, with their assumptions
+- [x] 2026-12-10: Copy weighting: give each part of a split training transfer the weight $1/k$, so that each transfer adds the weight of one row, and compare weighted and unweighted augmentation with the reference model

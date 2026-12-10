@@ -8,7 +8,9 @@ from fraud_detection.config import load_config
 from fraud_detection.data.split import time_split
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.augmentation import (
+    COPY_PARTS,
     augment_training_fold,
+    copy_row_weights,
     evasion_copies,
 )
 from fraud_detection.evaluation.evasion import fraud_transfers_between
@@ -42,7 +44,8 @@ def test_copies_hold_the_parts_of_every_training_fraud_transfer(setup):
     assert (copies["isFraud"] == 1).all()
     assert (copies["type"].astype(str) == "TRANSFER").all()
     assert copies["amount"].sum() == pytest.approx(df.loc[transfers, "amount"].sum())
-    assert list(copies.columns) == list(split.train.columns)
+    assert list(copies.columns) == [*split.train.columns, COPY_PARTS]
+    assert (copies[COPY_PARTS] == 3).all()
 
 
 def test_spread_copies_stay_in_the_training_fold(setup):
@@ -98,3 +101,23 @@ def test_no_copy_without_training_frauds(setup):
     legitimate = df.assign(isFraud=np.zeros(len(df), dtype=int))
     with pytest.raises(ValueError, match="no fraudulent transfer"):
         evasion_copies(legitimate, split, build, n_parts=2)
+
+
+def test_copy_weights_give_each_transfer_one_row(setup):
+    df, split, build = setup
+    transfers = _train_transfers(df, split)
+    cap = float(df.loc[transfers, "amount"].median())
+    copies = evasion_copies(df, split, build, n_parts=2, n_steps=2, cap=cap)
+    weights = copy_row_weights(split, copies)
+    augmented = augment_training_fold(split, copies)
+    assert weights.index.sort_values().equals(augmented.train.index.sort_values())
+    assert (weights.loc[split.train.index] == 1).all()
+    added = weights.drop(split.train.index)
+    assert added.sum() == pytest.approx(len(transfers))
+    assert set(np.round(1 / added, 6)) == set(copies[COPY_PARTS].astype(float))
+
+
+def test_copy_weights_need_the_part_counts(setup):
+    _, split, _ = setup
+    with pytest.raises(ValueError, match="copy_parts"):
+        copy_row_weights(split, split.train.head(2))

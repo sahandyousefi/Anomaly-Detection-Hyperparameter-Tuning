@@ -38,7 +38,7 @@ import pandas as pd
 
 from fraud_detection import __version__
 from fraud_detection.config import Config, load_config, load_model_override
-from fraud_detection.data.resample import prepare_modeling_folds
+from fraud_detection.data.resample import prepare_modeling_folds, with_row_weights
 from fraud_detection.data.split import TimeSplit, time_split
 from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.evasion import (
@@ -104,7 +104,10 @@ class EvasionOutput:
 
 
 def fit_on_split(
-    split: TimeSplit, config: Config, features: list[str]
+    split: TimeSplit,
+    config: Config,
+    features: list[str],
+    row_weights: pd.Series | None = None,
 ) -> tuple[FraudModel, float]:
     """Fit the configured model on the training fold and pick its threshold.
 
@@ -116,6 +119,11 @@ def fit_on_split(
         Experiment configuration (model, resampling, threshold strategy).
     features
         Model input columns.
+    row_weights
+        Optional training weight per index label of ``split.train``, applied
+        to the rows kept by resampling on top of the class weight. SMOTE
+        creates rows without a source label, so it cannot be combined with
+        row weights.
 
     Returns
     -------
@@ -125,6 +133,13 @@ def fit_on_split(
     folds = prepare_modeling_folds(
         split, features, config.data.target, config.resampling, config.seed
     )
+    if row_weights is not None:
+        if config.resampling.method == "smote":
+            raise ValueError("Row weights cannot be combined with SMOTE.")
+        weights = row_weights.reindex(folds.train.X.index)
+        if weights.isna().any():
+            raise ValueError("Provide a weight for every training row.")
+        folds = replace(folds, train=with_row_weights(folds.train, weights))
     model = fit_model(
         config.model.name,
         folds.train,

@@ -89,7 +89,7 @@ The console script `fraud-detection` (`fraud_detection.cli`) exposes one subcomm
 | `label-delay` | Refit with the labels of the latest training steps withheld, dropped, relabelled, or reweighted | Test metrics per delay (CSV and Markdown) |
 | `feedback-loop` | Refit on a labelling period in which only alerts and a stratified audit are labelled, against full labels | `feedback_loop.csv`, paired differences, `feedback_loop_run.json` |
 | `evasion` | Edit fraudulent test rows (amount splitting within one step or across steps, delayed cash-out), rebuild features, and score at the fixed threshold; with `--window-steps`, repeat per window length of the transfer aggregates | `evasion_<strategy>.csv` and `.md`, `evasion_<strategy>_run.json`, or the same files with a `_window_ablation` suffix |
-| `evasion-augmentation` | Fit with and without split and spread copies of the training-fold fraud transfers, and compare clean and evasion test event recall with a paired block bootstrap | `evasion_augmentation.csv` and `.md`, `evasion_augmentation_run.json` |
+| `evasion-augmentation` | Fit without, with, and with $1/k$-weighted split and spread copies of the training-fold fraud transfers, and compare clean and evasion test event recall with a paired block bootstrap | `evasion_augmentation.csv` and `.md`, `evasion_augmentation_run.json` |
 | `report` | Collect the outputs of a training run, and of `backtest`, `label-delay`, and `retraining` when given, into one document | `report.md` |
 | `score` | Score a file offline with a saved artifact | Scored rows, summary, optional metrics |
 | `drift` | Compare feature and score distributions between periods and detect changes step by step | `drift.csv`, `step_series.csv`, `change_points.csv`, `drift.md`, `summary.json` |
