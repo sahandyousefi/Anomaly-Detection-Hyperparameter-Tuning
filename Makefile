@@ -42,7 +42,8 @@ endif
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-all data data-verify train train-tuned tune evaluate backtest \
-	label-delay retraining cost-weighting feedback-loop evasion evasion-window compare-runs report \
+	label-delay retraining cost-weighting feedback-loop evasion evasion-window evasion-augmentation \
+	compare-runs report \
 	score test \
 	lint format check smoke serve docker-build docker-up clean
 
@@ -110,6 +111,10 @@ evasion-window: $(DATA_DEP)  ## Evasion recall with and without the windowed agg
 	$(CLI) evasion --config $(CONFIG) --window-steps $(WINDOWS) \
 		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
 	$(CLI) evasion --config $(CONFIG) --strategy spread-splitting --window-steps $(WINDOWS) \
+		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
+
+evasion-augmentation: $(DATA_DEP)  ## Event recall with and without evasion copies in training
+	$(CLI) evasion-augmentation --config $(CONFIG) --parts 4 --steps 2 \
 		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
 
 compare-runs:  ## Champion-challenger test of ARTIFACTS/model against model_tuned

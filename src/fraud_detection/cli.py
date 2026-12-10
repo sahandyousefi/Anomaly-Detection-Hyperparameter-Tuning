@@ -13,6 +13,7 @@ from fraud_detection import (
     cost_weighting,
     evaluate,
     evasion,
+    evasion_augmentation,
     feedback_loop,
     label_delay,
     report,
@@ -93,6 +94,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evasion.add_arguments(evasion_parser)
     evasion_parser.set_defaults(handler=evasion.run_from_args)
+
+    augmentation_parser = commands.add_parser(
+        "evasion-augmentation",
+        help="Compare training with and without split copies of fraud transfers.",
+    )
+    evasion_augmentation.add_arguments(augmentation_parser)
+    augmentation_parser.set_defaults(handler=evasion_augmentation.run_from_args)
 
     retraining_parser = commands.add_parser(
         "retraining",

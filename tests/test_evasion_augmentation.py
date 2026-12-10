@@ -1,0 +1,95 @@
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pandas as pd
+import pytest
+import yaml
+
+from fraud_detection import cli
+from fraud_detection.config import load_config
+from fraud_detection.data.synthetic import generate_paysim_like
+from fraud_detection.evasion_augmentation import (
+    AugmentationSettings,
+    augmentation_from_config,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PARAMS = {"n_estimators": 40, "max_depth": 3, "n_jobs": 1}
+
+
+@pytest.fixture(scope="module")
+def config():
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    evaluation = replace(config.evaluation, bootstrap_resamples=200)
+    return replace(
+        config, model=replace(config.model, params=PARAMS), evaluation=evaluation
+    )
+
+
+@pytest.fixture(scope="module")
+def log() -> pd.DataFrame:
+    return generate_paysim_like(n_rows=4_000, fraud_rate=0.02, n_steps=60, seed=5)
+
+
+@pytest.fixture(scope="module")
+def output(log, config):
+    settings = AugmentationSettings(parts=3, steps=2, test_parts=3, test_steps=2)
+    return augmentation_from_config(log, config, settings)
+
+
+def test_both_test_logs_share_the_same_events(output):
+    table = output.table
+    assert list(table.index) == ["clean", "evasion"]
+    assert table.index.name == "test_log"
+    assert table["events"].nunique() == 1
+    assert (table["events"] > 0).all()
+
+
+def test_difference_is_the_gap_in_event_recall(output):
+    table = output.table
+    gap = table["event_recall_augmented"] - table["event_recall_reference"]
+    pd.testing.assert_series_equal(table["recall_difference"], gap, check_names=False)
+    assert (table["lower"] <= table["recall_difference"] + 1e-12).all()
+    assert (table["recall_difference"] <= table["upper"] + 1e-12).all()
+    assert table["share_not_positive"].between(0, 1).all()
+
+
+def test_copies_and_thresholds_are_reported(output):
+    assert output.copies > 0
+    assert set(output.thresholds) == {"reference", "augmented"}
+
+
+def test_without_resamples_no_interval_is_computed(log, config):
+    evaluation = replace(config.evaluation, bootstrap_resamples=0)
+    plain = replace(config, evaluation=evaluation)
+    settings = AugmentationSettings(parts=2)
+    table = augmentation_from_config(log, plain, settings).table
+    assert "lower" not in table.columns
+    assert table["recall_difference"].notna().all()
+
+
+def test_cli_writes_outputs(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    raw["evaluation"]["bootstrap_resamples"] = 100
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    options = ["--parts", "4", "--steps", "2", "--test-parts", "8"]
+    assert cli.main(["evasion-augmentation", *options, *args]) == 0
+    run = json.loads((out / "evasion_augmentation_run.json").read_text())
+    assert run["synthetic_data"] is True
+    assert run["settings"] == {
+        "parts": 4,
+        "steps": 2,
+        "test_parts": 8,
+        "test_steps": 2,
+        "cap": None,
+    }
+    assert run["training_copies"] > 0
+    table = pd.read_csv(out / "evasion_augmentation.csv", index_col="test_log")
+    assert list(table.index) == ["clean", "evasion"]
+    markdown = (out / "evasion_augmentation.md").read_text()
+    assert markdown.startswith("| test_log |")

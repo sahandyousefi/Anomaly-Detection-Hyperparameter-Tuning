@@ -103,10 +103,25 @@ class EvasionOutput:
     truncated: dict[Setting, int] = field(default_factory=dict)
 
 
-def _fit_reference(
-    table: pd.DataFrame, config: Config, features: list[str]
-) -> tuple[FraudModel, float, TimeSplit]:
-    split = time_split(table, config.split, config.data.time_column)
+def fit_on_split(
+    split: TimeSplit, config: Config, features: list[str]
+) -> tuple[FraudModel, float]:
+    """Fit the configured model on the training fold and pick its threshold.
+
+    Parameters
+    ----------
+    split
+        Chronological folds of a feature table.
+    config
+        Experiment configuration (model, resampling, threshold strategy).
+    features
+        Model input columns.
+
+    Returns
+    -------
+    tuple
+        The fitted model and the threshold chosen on the validation fold.
+    """
     folds = prepare_modeling_folds(
         split, features, config.data.target, config.resampling, config.seed
     )
@@ -124,7 +139,15 @@ def _fit_reference(
         config.evaluation,
         split.validation["amount"],
     )
-    return model, choice.threshold, split
+    return model, choice.threshold
+
+
+def _fit_reference(
+    table: pd.DataFrame, config: Config, features: list[str]
+) -> tuple[FraudModel, float, TimeSplit]:
+    split = time_split(table, config.split, config.data.time_column)
+    model, threshold = fit_on_split(split, config, features)
+    return model, threshold, split
 
 
 def _spread_truncations(
