@@ -47,6 +47,8 @@ PaySim records no customer attributes (age, gender, location, income), so perfor
 | Misclassification cost $C(t^\ast)$ and normalised cost | Decision quality at the validation-chosen threshold; normalised by the cheaper trivial policy |
 | Brier score, Brier skill, expected calibration error | Quality of probabilities after calibration |
 | ROC-AUC | Reported for completeness; uninformative at low prevalence |
+| Event recall, recall of the stolen amount, alerts per detected event | Detection per theft (a transfer and its cash-out) rather than per row, and the review work spent on events already caught |
+| Account-level PR-AUC and R-precision | Ranking of receiving accounts by aggregated transaction scores, for mule identification; compared with the mule share among the candidates |
 
 Every metric is computed at the observed class ratio of the fold. The test period is scored once, after the model and threshold are fixed.
 
@@ -65,7 +67,9 @@ Results to be filled from a full PaySim run, with the configuration, package ver
 3. the nested-evaluation estimate of PR-AUC and the optimism of the hyperparameter search;
 4. test metrics by transaction type, amount band, and account history availability, with the number of frauds in each cell;
 5. reliability diagrams and Brier scores before and after calibration;
-6. PSI and KS drift of features and scores between the training and test periods.
+6. PSI and KS drift of features and scores between the training and test periods;
+7. event recall, recall of the stolen amount, and alerts per detected event at $t^\ast$;
+8. account-level PR-AUC and R-precision of the receiving-account ranking for each aggregation, with the number of candidates and mules.
 
 Numbers produced on synthetic data (`--synthetic-rows`, or the notebooks without the PaySim file) come from the generator in `fraud_detection.data.synthetic` and are not estimates of these quantities.
 
@@ -108,12 +112,18 @@ The metrics above use the labels of every test row. Two conditions of operation 
 | Selective-labels feedback loop | `fraud-detection feedback-loop` | How much a refit loses when it learns from reviewed alerts only, from all rows with unreviewed rows taken as legitimate, or from alerts plus the inverse-probability-weighted audit, against a refit on full labels | One labelling period; the incumbent threshold is the one in force |
 | Amount splitting | `fraud-detection evasion --strategy amount-splitting` | How event recall at the fixed threshold changes when each fraudulent transfer is split into $m$ parts, optionally below a cap | Legitimate traffic, stolen amount, and victim balance unchanged |
 | Delayed cash-out | `fraud-detection evasion --strategy delayed-cash-out` | How event recall changes when the cash-out follows the transfer by $d$ steps | As above; delays past the last test step are truncated and counted |
+| Spread splitting | `fraud-detection evasion --strategy spread-splitting` | How event recall changes when the $m$ parts of a transfer are placed on $s$ consecutive steps, so that later parts see earlier ones | As for amount splitting; parts before the first test step are compressed onto it and counted |
+| Window ablation | `fraud-detection evasion --window-steps` | Whether transfer counts and sums over the last $h$ steps restore detection of split and spread transfers | One refit per $h$; differences on the unedited log are part of the result |
+| Evasion-augmented training | `fraud-detection evasion-augmentation` | Whether adding split and spread copies of the training frauds raises event recall on the edited test log, at what cost on the clean log and in alerts | The test edit equals the training edit unless set otherwise; the adversary does not respond to the augmented model |
+| Receiving-account ranking | `metrics.json` (`account_ranking`) and the run report | How well aggregated transaction scores rank mule accounts among the receivers of a transfer | Mule labels come from test labels; accounts paid by a mule receive a fraudulent row |
 
 **Audit sample size.** The estimate is design-based (Horvitz and Thompson, 1952; Cochran, 1977). The default audit of 2,000 unflagged test rows in 4 score strata is an assumed budget. The interval of the estimated recall is a normal approximation that is unreliable when the audit finds few frauds, so the audited fraud count is reported with it.
 
-**Results.** To be filled from a full PaySim run: the estimated and observed test recall with the audit interval; the feedback-loop table with the paired differences from `full_labels`; and event, transfer-hop, and cash-out-hop recall per $m$ (with and without the 200,000 cap) and per $d$. Synthetic runs of these commands check that the code works and are not estimates of these quantities.
+**Results.** To be filled from a full PaySim run: the estimated and observed test recall with the audit interval; the feedback-loop table with the paired differences from `full_labels`; event, transfer-hop, and cash-out-hop recall per $m$ (with and without the 200,000 cap), per $d$, and per $(m, s)$, with and without the windowed aggregates; the event recall difference of evasion-augmented training on the clean and edited test logs with its paired interval; and the account-level PR-AUC of each aggregation. Synthetic runs of these commands check that the code works and are not estimates of these quantities.
 
-**Reading the evasion results.** Splitting moves the parts of a transfer across the amount bins and below the limit of the simulator's flag rule, but the destination balances of every part are still recorded as zero, so `dest_balances_zero` and the destination residual mark each part as they marked the whole transfer. A small drop in event recall can therefore reflect reliance on this simulator pattern rather than resistance to evasion in general, and the test should be repeated with `features.balance_features: false`. A delayed cash-out lets the point-in-time network features of the cash-out see the funding transfer, which can increase detection of that hop. Neither test refits the model, and neither covers an adversary who probes the threshold.
+**Reading the evasion results.** Splitting moves the parts of a transfer across the amount bins and below the limit of the simulator's flag rule, but the destination balances of every part are still recorded as zero, so `dest_balances_zero` and the destination residual mark each part as they marked the whole transfer. A small drop in event recall can therefore reflect reliance on this simulator pattern rather than resistance to evasion in general, and the test should be repeated with `features.balance_features: false`. A delayed cash-out lets the point-in-time network features of the cash-out see the funding transfer, which can increase detection of that hop. None of the stress tests refits the model, and none covers an adversary who probes the threshold.
+
+**Reading the augmentation and account results.** A positive event recall difference on the edited log shows that the augmented model has learnt the trained edit; it does not show resistance to other edits, which requires a test edit different from the training edit. A change on the clean log can come from the extra positive weight of the copies (each split transfer adds $k$ fraudulent rows) as much as from the new pattern, and the alert counts show what either costs. The account ranking scores receivers of transfers only and inherits the event pairing of the simulator; a high account-level PR-AUC on PaySim says that the transaction scores of mules stand out, not that the ranking would find chained mule networks.
 
 ## Ethical considerations
 
@@ -139,6 +149,8 @@ Chen, T., and Guestrin, C. (2016). XGBoost: A scalable tree boosting system. *Pr
 Cochran, W. G. (1977). *Sampling Techniques* (3rd ed.). Wiley.
 
 Dalvi, N., Domingos, P., Mausam, Sanghai, S., and Verma, D. (2004). Adversarial classification. *Proceedings of the 10th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 99-108.
+
+Goodfellow, I. J., Shlens, J., and Szegedy, C. (2015). Explaining and harnessing adversarial examples. *International Conference on Learning Representations*.
 
 Hinkley, D. V. (1971). Inference about the change-point from cumulative sum tests. *Biometrika*, 58(3), 509-523.
 

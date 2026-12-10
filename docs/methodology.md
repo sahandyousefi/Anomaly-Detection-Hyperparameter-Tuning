@@ -86,6 +86,14 @@ A consistent ledger gives zero on both sides. These residuals separate fraud ver
 
 **Account histories.** With `features.history_length` $L > 0$, the $L$ most recent earlier transactions of each account (same strict inequality on $\tau$) are appended as lag columns. They are the input of the GRU model and can be used by tree models as ordinary features.
 
+**Windowed transfer aggregates.** The account aggregates and network features above summarise the whole history of an account. A transfer split into parts on consecutive steps leaves a short burst of transfers between two accounts, which a whole-history mean dilutes. With `features.window_steps` $h > 0$, four features count and sum the transfers of the last $h$ steps. For an account $u$ and a step $\tau$, let
+
+$$
+W_u(\tau) = \{ j : \text{type}_j = \texttt{TRANSFER},\ u_j = u,\ \tau - h \le \tau_j < \tau \},
+$$
+
+where $u_j$ is the originator of $j$ for the originator features and its destination for the destination features. Row $i$ receives $|W_{o(i)}(\tau_i)|$ and $\sum_{j \in W_{o(i)}(\tau_i)} a_j$ on the originator side, and the same two quantities for $d(i)$ on the destination side. The same-step exclusion applies. The scoring service keeps the same sums in its account-state store, and a property test checks that streaming and batch features agree on random logs. The default $h = 0$ disables the group; its effect under evasion is measured by the window ablation of section 9.
+
 ## 5. Chronological split
 
 The step range $[\tau_{min}, \tau_{max}]$ is cut into training, validation, and test periods of 70, 15, and 15 percent of the distinct steps, in that order, with an optional embargo of `gap_steps` between periods. Fractions refer to steps, not rows; PaySim activity is concentrated early in the month, so row shares differ from step shares.
@@ -189,6 +197,17 @@ $$
 
 the expected cost per transaction divided by its largest possible value. The validation threshold is a straight line in $(\mathrm{PC}(+), \mathrm{NEC})$; the lower envelope of the lines of all test thresholds is the cost of the best threshold for each condition, chosen with the test labels, and the two trivial rules are the diagonals $\mathrm{PC}(+)$ and $1 - \mathrm{PC}(+)$. The training run draws these curves for the test fold, marks the condition given by the observed test fraud rate and the configured costs, and reports the NEC of the threshold and of the envelope at that condition, their difference, the areas under both curves (the mean NEC under a uniform $\mathrm{PC}(+)$), and the share of conditions in which the threshold beats both trivial rules. The difference at the observed condition is optimistic for the envelope, which uses the test labels. NEC is normalised by the worst classifier, whereas the reported `normalized_cost` is normalised by the better trivial policy; they differ by the factor $\min(\mathrm{PC}(+), 1 - \mathrm{PC}(+))$.
 
+### Detection per fraud event
+
+A PaySim theft consists of two rows: a transfer from the victim to a receiving account and a cash-out by that account in the same step. Row-level recall counts the two hops separately, so a model that flags the transfer of every event has a row recall of one half although every theft was caught. A fraudulent transfer and a fraudulent cash-out form one event when the destination of the transfer is the originator of the cash-out and both share a step; several such rows on one account and step are paired in row order, and any other fraudulent row is an event of its own. With $E$ the events that have a row in the fold, $R_e$ the rows of event $e$, $a_e$ its stolen amount (the total of its transfer rows, or of its cash-out rows when it has no transfer in the fold), and $D_e = \max_{i \in R_e} \hat{y}_i$,
+
+$$
+\mathrm{recall}_{event} = \frac{1}{|E|} \sum_{e \in E} D_e, \qquad
+\mathrm{recall}_{amount} = \frac{\sum_{e \in E} a_e D_e}{\sum_{e \in E} a_e}.
+$$
+
+The training run reports both at $t^\ast$ on the test fold, together with the share of events flagged on each hop and the number of alerts on fraudulent rows per detected event, which is 1 when every detected event is flagged once and 2 when both hops are flagged. Only the first alert on an event changes whether the theft is caught, so the excess over 1 is review work without additional recovery. The pairing depends on the simulator's two-hop pattern. On a log without it, every fraudulent row is an event and the event metrics reduce to row metrics.
+
 ### Review capacity
 
 A global threshold fixes the alert rate only on average; in a busy step it can raise more alerts than the review team can work. With `evaluation.review_capacity` set to a budget of $B$ alerts per step, the training run also evaluates the threshold rule capped at $k$ alerts per step. Let $r_i$ be the zero-based rank of transaction $i$ by decreasing score within its step $\tau_i$, with ties broken by row order. The capped rule is
@@ -289,7 +308,7 @@ The experiment covers one labelling period. A deployed loop compounds the select
 
 ### Evasion stress tests
 
-Fraudsters adapt to the rules that block them (Dalvi et al., 2004). Two simple strategies are applied to the fraudulent rows of the raw test log by `fraud-detection evasion` (`fraud_detection.evaluation.evasion`). The model and threshold are fitted on the unedited training and validation folds, every point-in-time feature is rebuilt on the edited log, and the edited test fold is scored at the fixed threshold. The model is not refitted, so the result measures how far the current detector degrades before any label of the new behaviour is available.
+Fraudsters adapt to the rules that block them (Dalvi et al., 2004). Three simple strategies are applied to the fraudulent rows of the raw test log by `fraud-detection evasion` (`fraud_detection.evaluation.evasion`). The model and threshold are fitted on the unedited training and validation folds, every point-in-time feature is rebuilt on the edited log, and the edited test fold is scored at the fixed threshold. The model is not refitted, so the result measures how far the current detector degrades before any label of the new behaviour is available.
 
 **Amount splitting.** Each fraudulent transfer of amount $a$ in the test fold is replaced by
 
@@ -299,9 +318,47 @@ $$
 
 transfers in the same step, between the same accounts, of amount $a / k$ each (rounded down to cents, the last part taking the remainder); without a cap $c$, $k = m$. This is the structuring pattern of anti-money-laundering practice, and with $c = 200{,}000$ it also moves every part below the limit of the simulator's own flag rule and across the edges of the amount bins. The balance columns of the parts are interpolated linearly in the cumulative amount, so a consistent ledger stays consistent and the zero destination balances that PaySim records for fraudulent transfers stay zero. The cash-out of the receiving account is unchanged.
 
+**Spread splitting.** The $k$ parts of a transfer split as above are placed on $s' = \min(s, k)$ consecutive steps ending at the step $\tau$ of the transfer, part $j \in \{0, \dots, k - 1\}$ on step $\tau - s' + 1 + \lfloor j s' / k \rfloor$, so every step carries at least one part and the paired cash-out still follows the full inflow. Parts that would precede the first test step are placed on it, and the number of transfers so compressed is reported. With $s = 1$ the edit equals amount splitting. Unlike a split within one step, parts on earlier steps are visible to the point-in-time features of the later parts and of the cash-out, so the edit tests whether those features recognise a burst of small transfers to one account.
+
 **Delayed cash-out.** The cash-out paired with each fraudulent test transfer is moved from step $\tau$ to $\min(\tau + d, T)$, with $T$ the last test step, so that no event leaves the test fold; the number of cash-outs placed on $T$ is reported per $d$. In PaySim both hops share a step and, by the strict inequality of the point-in-time features, a cash-out cannot see the transfer that funded it. For $d \ge 1$ the inflow becomes visible (`orig_prior_transfer_inflows`, the originator aggregates), so this strategy can raise the cash-out recall as well as lower it, and the experiment measures which effect dominates for a given model.
 
-Splitting changes the number of fraudulent rows, so row-level recall is not comparable across settings. Results are reported per fraud event, where an event is a fraudulent transfer together with the cash-out of its receiving account in the same step of the unedited log, and pairs that share an account and a step are matched in row order. An event is detected when at least one of its rows in the test fold is flagged. Per setting, the command writes the event recall, the recall of the transfer hop (any part flagged) and of the cash-out hop, row-level precision, recall, and PR-AUC, the number of alerts, and the largest fraudulent transfer amount. The tests assume that legitimate traffic does not react to the evasion, that the stolen amount and the victim's balance are unchanged, and that the fraudster knows which features to change. A real adversary can combine strategies, vary them per event, and probe the threshold, so the two edits show specific weaknesses of the detector and do not bound the degradation that adaptive fraud could cause.
+Splitting changes the number of fraudulent rows, so row-level recall is not comparable across settings. Results are reported per fraud event, where an event is a fraudulent transfer together with the cash-out of its receiving account in the same step of the unedited log, and pairs that share an account and a step are matched in row order. An event is detected when at least one of its rows in the test fold is flagged. Per setting, the command writes the event recall, the recall of the transfer hop (any part flagged) and of the cash-out hop, row-level precision, recall, and PR-AUC, the number of alerts, and the largest fraudulent transfer amount. The tests assume that legitimate traffic does not react to the evasion, that the stolen amount and the victim's balance are unchanged, and that the fraudster knows which features to change. A real adversary can combine strategies, vary them per event, and probe the threshold, so the edits show specific weaknesses of the detector and do not bound the degradation that adaptive fraud could cause.
+
+**Window ablation.** With `--window-steps`, a stress test is repeated once per window length $h$ of the transfer aggregates ($h = 0$ for none), refitting the model and its validation threshold each time, and the event recall per setting is reported for each $h$. The comparison shows whether the windowed counts restore detection of spread parts. Each refit changes the model as well as the features, so window lengths can already differ on the unedited log; the setting with one part, or with zero delay, shows that difference.
+
+### Evasion-augmented training
+
+The stress tests leave the model unchanged. A detector can be shown an evasion before it occurs in the data by adding edited copies of the training frauds to the training fold, in the spirit of adversarial training (Goodfellow et al., 2015), with the edit taken from a fixed strategy rather than from the gradient of the model. `fraud-detection evasion-augmentation` (`fraud_detection.evaluation.augmentation`) splits every fraudulent transfer of the training fold into $k = \max(m, \lceil a / c \rceil)$ parts spread over $s$ steps, rebuilds the point-in-time features on the edited log, and appends the feature rows of the parts, labelled fraudulent, to the original training rows. The rest of the edited log only serves to compute the features of the parts. Parts are placed no earlier than the first training step and no later than the step of their transfer, so no edited row enters the validation or test fold, and validation and test keep the features of the unedited log.
+
+The augmented model and the reference model share the folds, family, hyperparameters, and seed, and each chooses its threshold on the unedited validation fold. Both are scored on two test logs: the clean log, and the log in which every fraudulent test transfer is split into $m'$ parts over $s'$ steps (by default $m' = m$, $s' = s$). On each log, the event recall difference
+
+$$
+\Delta = \mathrm{recall}^{aug}_{event} - \mathrm{recall}^{ref}_{event}
+$$
+
+is computed over the same events and its interval is obtained with a paired block bootstrap. Each event is assigned to the step of its transfer in the unedited log; with $n_b$ events in step $b$, $d^{aug}_b$ and $d^{ref}_b$ of them detected, and multiplicities $m_b$ drawn as in the sampling-uncertainty section,
+
+$$
+\Delta^\ast = \frac{\sum_b m_b (d^{aug}_b - d^{ref}_b)}{\sum_b m_b n_b}.
+$$
+
+The command reports $\Delta$ with its percentile interval and the share of replicates with $\Delta^\ast \le 0$, together with the alert count and test PR-AUC of each model. A useful augmentation raises $\Delta$ on the evasion log without lowering it on the clean log, at an alert count the review team can absorb.
+
+Each split transfer adds $k$ positive rows, so the augmentation also raises the weight of fraud in the training loss, and part of a change in clean recall can come from that reweighting rather than from the new pattern. With $m' = m$ and $s' = s$ the test edit is the one the model was trained on, which is the most favourable case; a test edit different from the training edit ($m' \ne m$ or $s' \ne s$) measures how far the augmentation generalises. Neither case covers an adversary who adapts to the augmented model.
+
+### Ranking of receiving accounts
+
+A transaction score answers whether one payment is fraudulent. An investigation team that can freeze accounts asks which receiving accounts are mules, accounts that collect stolen funds and cash them out, since freezing a mule stops every later theft routed through it. The candidates are the accounts that receive at least one transfer in the test fold, and a candidate is a mule when at least one transfer it receives there is fraudulent. With $R_a$ the test rows received by account $a$, of any type, and $s_i$ the transaction scores, three account scores are compared:
+
+$$
+S^{\max}_a = \max_{i \in R_a} s_i, \qquad
+S^{\mathrm{mean}}_a = \frac{1}{|R_a|} \sum_{i \in R_a} s_i, \qquad
+S^{\mathrm{or}}_a = 1 - \prod_{i \in R_a} (1 - s_i).
+$$
+
+The noisy-or score (Pearl, 1988) treats the scores as independent fraud probabilities and gives the probability that at least one received row is fraudulent. It grows with activity, so busy legitimate accounts rise in the ranking, while the mean dilutes one fraudulent receipt among many legitimate ones. Each ranking is evaluated with account-level average precision and with R-precision, the precision among the $M$ highest-ranked accounts when $M$ candidates are mules (Manning et al., 2008). Both depend on the mule share among the candidates, which is the expected average precision of a random ranking and is reported with them. The training run writes the result to `metrics.json` (`account_ranking`) and the run report.
+
+Pooling the rows an account originates as well (an option of `fraud_detection.evaluation.account_ranking`) adds the cash-out of a mule but also the fraudulent transfer of every victim that receives a transfer in the fold, so victims rise next to mules; receiving rows only is the default. An account paid by a mule (the destination of its cash-out) receives a fraudulent row and can rank high without being a mule. Mule labels come from the test labels and are therefore available offline only.
 
 ## 10. Explanations
 
@@ -338,7 +395,8 @@ and an alarm is raised when $\mathrm{PH}_t > \lambda$; the downward test is symm
 - **Short horizon.** Thirty days of data leave a test period of a few days, so test metrics have wide sampling variation and the effect of seasonality cannot be studied.
 - **Label timing.** The main protocol assumes labels are known for the full training period. In practice fraud labels arrive with delay; the label-delay experiment measures the effect on the training side only, with validation labels still assumed known.
 - **Selective labels.** The audit estimate and the feedback-loop experiment assume that reviews and audits return the true label and that the audit is drawn at random within its strata. The experiment covers a single labelling period, whereas a deployed loop compounds the selection over successive retrainings.
-- **Adversarial behaviour.** PaySim fraud does not adapt to the detector. The evasion stress tests edit only the fraudulent rows, with the rest of the traffic fixed, and cover two hand-chosen strategies.
+- **Adversarial behaviour.** PaySim fraud does not adapt to the detector. The evasion stress tests edit only the fraudulent rows, with the rest of the traffic fixed, and cover three hand-chosen strategies. Evasion-augmented training is evaluated against the edit it was trained on unless a different test edit is requested, and no experiment lets the adversary respond to the augmented model.
+- **Events and accounts.** Event pairing and the mule definition rely on the two-hop pattern of the simulator, in which every theft passes through one receiving account in one step. Real mule networks chain several accounts and spread the cash-out over time, which neither the event metrics nor the account ranking represent.
 - **Cost model.** The unit-cost objective ignores the amount. The amount-weighted objective assumes no recovery of missed funds and a constant review cost $c_R$ that is not estimated from data.
 - **Review capacity.** The capped rule treats each hourly step as an independent review period, and the review queue carries work over at a constant budget per step. Real capacity varies by shift, and reviews take unequal time.
 - **Account history in scoring.** Point-in-time features need the earlier transactions of each account. A scoring process without that history computes different features from those seen in training.
@@ -390,6 +448,8 @@ Elkan, C., and Noto, K. (2008). Learning classifiers from only positive and unla
 
 Fisher, A., Rudin, C., and Dominici, F. (2019). All models are wrong, but many are useful: Learning a variable's importance by studying an entire class of prediction models simultaneously. *Journal of Machine Learning Research*, 20(177), 1-81.
 
+Goodfellow, I. J., Shlens, J., and Szegedy, C. (2015). Explaining and harnessing adversarial examples. *International Conference on Learning Representations*.
+
 Higgins, I., Matthey, L., Pal, A., Burgess, C., Glorot, X., Botvinick, M., Mohamed, S., and Lerchner, A. (2017). beta-VAE: Learning basic visual concepts with a constrained variational framework. *International Conference on Learning Representations*.
 
 Hinkley, D. V. (1971). Inference about the change-point from cumulative sum tests. *Biometrika*, 58(3), 509-523.
@@ -414,6 +474,8 @@ Lundberg, S. M., and Lee, S.-I. (2017). A unified approach to interpreting model
 
 Lundberg, S. M., Erion, G., Chen, H., DeGrave, A., Prutkin, J. M., Nair, B., Katz, R., Himmelfarb, J., Bansal, N., and Lee, S.-I. (2020). From local explanations to global understanding with explainable AI for trees. *Nature Machine Intelligence*, 2, 56-67.
 
+Manning, C. D., Raghavan, P., and Schutze, H. (2008). *Introduction to Information Retrieval*. Cambridge University Press.
+
 Massey, F. J. (1951). The Kolmogorov-Smirnov test for goodness of fit. *Journal of the American Statistical Association*, 46(253), 68-78.
 
 McNemar, Q. (1947). Note on the sampling error of the difference between correlated proportions or percentages. *Psychometrika*, 12(2), 153-157.
@@ -421,6 +483,8 @@ McNemar, Q. (1947). Note on the sampling error of the difference between correla
 Neyman, J. (1934). On the two different aspects of the representative method: The method of stratified sampling and the method of purposive selection. *Journal of the Royal Statistical Society*, 97(4), 558-625.
 
 Page, E. S. (1954). Continuous inspection schemes. *Biometrika*, 41(1/2), 100-115.
+
+Pearl, J. (1988). *Probabilistic Reasoning in Intelligent Systems: Networks of Plausible Inference*. Morgan Kaufmann.
 
 Platt, J. (1999). Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods. In *Advances in Large Margin Classifiers*, MIT Press, 61-74.
 
