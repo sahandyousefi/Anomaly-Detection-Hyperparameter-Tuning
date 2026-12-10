@@ -12,6 +12,7 @@ from fraud_detection.evaluation.uncertainty import (
     block_codes,
     bootstrap_metrics,
     paired_pr_auc_difference,
+    paired_recall_difference,
     resample_multiplicities,
     weighted_average_precision,
 )
@@ -221,3 +222,38 @@ def test_pairing_narrows_the_interval(scored_fold: pd.DataFrame) -> None:
         seed=2,
     )
     assert paired.interval.std_error < single.loc["pr_auc", "std_error"] / 2
+
+
+def test_paired_recall_difference_estimate_and_bounds() -> None:
+    rng = np.random.default_rng(11)
+    blocks = np.repeat(np.arange(40), 5)
+    detected_b = rng.random(200) < 0.5
+    detected_a = detected_b | (rng.random(200) < 0.3)
+    result = paired_recall_difference(detected_a, detected_b, blocks, 500, seed=2)
+    expected = detected_a.mean() - detected_b.mean()
+    assert result.interval.estimate == pytest.approx(expected)
+    assert 0 <= result.interval.lower <= expected <= result.interval.upper
+    # A detects a superset of B, so no replicate favours B
+    assert result.share_not_positive == 0.0
+
+
+def test_paired_recall_difference_matches_replication() -> None:
+    blocks = np.array([0, 0, 1, 2, 2, 2])
+    a = np.array([1, 1, 0, 1, 0, 1])
+    b = np.array([0, 1, 0, 1, 0, 0])
+    rng = np.random.default_rng(0)
+    m = resample_multiplicities(3, 1, rng)[0]
+    # Replicate each block as many times as it was drawn
+    keep = np.repeat(np.arange(len(blocks)), m[blocks])
+    expected = a[keep].mean() - b[keep].mean()
+    result = paired_recall_difference(a, b, blocks, n_resamples=1, seed=0)
+    assert result.interval.lower == pytest.approx(expected)
+
+
+def test_paired_recall_difference_validates_inputs() -> None:
+    with pytest.raises(ValueError, match="same length"):
+        paired_recall_difference([1, 0], [1], [0, 1])
+    with pytest.raises(ValueError, match="one label per positive"):
+        paired_recall_difference([1, 0], [1, 1], [0, 1, 2])
+    with pytest.raises(ValueError, match="confidence"):
+        paired_recall_difference([1, 0], [1, 1], [0, 1], confidence=1.0)

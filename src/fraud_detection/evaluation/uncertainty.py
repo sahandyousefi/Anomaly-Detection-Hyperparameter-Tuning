@@ -34,6 +34,9 @@ same block multiplicities are applied to both, and the replicates of
 :math:`\Delta = \mathrm{AP}_A - \mathrm{AP}_B` give a percentile interval for
 the difference. Pairing removes the variation that the two models share, so
 the interval is much narrower than one formed from two separate intervals.
+The same pairing applies to a difference in recall over a fixed set of
+positives, such as fraud events, with each positive assigned to the block of
+its step.
 
 References
 ----------
@@ -290,7 +293,7 @@ def bootstrap_metrics(
 
 @dataclass(frozen=True)
 class PairedDifference:
-    r"""Paired bootstrap summary of :math:`\Delta = \mathrm{AP}_A - \mathrm{AP}_B`.
+    r"""Paired bootstrap summary of a metric difference :math:`\Delta = M_A - M_B`.
 
     Attributes
     ----------
@@ -364,6 +367,74 @@ def paired_pr_auc_difference(
     return PairedDifference(interval, share)
 
 
+def paired_recall_difference(
+    detected_a: ArrayLike,
+    detected_b: ArrayLike,
+    blocks: ArrayLike,
+    n_resamples: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> PairedDifference:
+    r"""Paired block bootstrap of a recall difference over the same positives.
+
+    Each positive unit (a fraud event, or a fraudulent row) carries a
+    detection indicator under both models and a block label. With
+    :math:`n_b` positives in block :math:`b` and :math:`d^A_b, d^B_b` of them
+    detected, a replicate with multiplicities :math:`m_b` gives
+
+    .. math::
+
+        \Delta^\ast = \frac{\sum_b m_b (d^A_b - d^B_b)}{\sum_b m_b n_b}.
+
+    Blocks without positives still count in the resampling, so the
+    multiplicities match those of the row-level bootstraps on the same fold.
+
+    Parameters
+    ----------
+    detected_a, detected_b
+        Detection indicator of each positive under models A and B.
+    blocks
+        Block label of each positive, typically the step of the event.
+    n_resamples
+        Number of bootstrap replicates.
+    confidence
+        Coverage of the percentile interval, in (0, 1).
+    seed
+        Seed of the resampling generator.
+
+    Returns
+    -------
+    PairedDifference
+        Recall of A minus recall of B with its interval, and the share of
+        replicates in which A is not better.
+    """
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be in (0, 1).")
+    a = np.asarray(detected_a).astype("float64")
+    b = np.asarray(detected_b).astype("float64")
+    if a.ndim != 1 or a.shape != b.shape or len(a) == 0:
+        raise ValueError("Provide two non-empty indicators of the same length.")
+    codes, n_blocks = block_codes(blocks)
+    if len(codes) != len(a):
+        raise ValueError("blocks must have one label per positive.")
+
+    positives = np.bincount(codes, minlength=n_blocks).astype("float64")
+    gain = np.bincount(codes, weights=a - b, minlength=n_blocks)
+    multiplicities = resample_multiplicities(
+        n_blocks, n_resamples, np.random.default_rng(seed)
+    ).astype("float64")
+    denominators = multiplicities @ positives
+    with np.errstate(divide="ignore", invalid="ignore"):
+        replicates = np.where(
+            denominators > 0, (multiplicities @ gain) / denominators, np.nan
+        )
+    observed = float(a.mean() - b.mean())
+    interval = _interval(observed, replicates, confidence)
+    valid = replicates[np.isfinite(replicates)]
+    share = float(np.mean(valid <= 0)) if len(valid) else np.nan
+    return PairedDifference(interval, share)
+
+
 __all__ = [
     "METRICS",
     "BootstrapInterval",
@@ -371,6 +442,7 @@ __all__ = [
     "block_codes",
     "bootstrap_metrics",
     "paired_pr_auc_difference",
+    "paired_recall_difference",
     "resample_multiplicities",
     "weighted_average_precision",
 ]

@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from fraud_detection.evaluation.events import NO_EVENT, event_report
+from fraud_detection.evaluation.events import NO_EVENT, detected_events, event_report
 
 TYPES = np.array(
     ["TRANSFER", "CASH_OUT", "TRANSFER", "CASH_OUT", "PAYMENT", "CASH_OUT"]
@@ -44,3 +44,15 @@ def test_event_report_accepts_series():
     )
     assert report["event_recall"] == 1
     assert report["amount_recall"] == 1
+
+
+def test_detected_events_marks_any_flagged_row():
+    decisions = np.array([0, 1, 0, 0, 1, 1])
+    detected = detected_events(EVENTS, decisions)
+    assert list(detected.index) == [0, 1, 2]
+    assert list(detected) == [True, False, True]
+
+
+def test_detected_events_rejects_misaligned_inputs():
+    with pytest.raises(ValueError, match="same length"):
+        detected_events(EVENTS, np.zeros(3))

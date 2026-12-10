@@ -97,6 +97,32 @@ def fraud_events(
     return pd.Series(events, index=df.index, name="event")
 
 
+def detected_events(events: ArrayLike, decisions: ArrayLike) -> pd.Series:
+    """Detection indicator of every fraud event.
+
+    Parameters
+    ----------
+    events
+        Event id of each row, :data:`NO_EVENT` for legitimate rows.
+    decisions
+        Binary decisions, 1 meaning flagged.
+
+    Returns
+    -------
+    pandas.Series
+        Boolean indexed by event id, sorted, True when at least one row of
+        the event is flagged.
+    """
+    ids = np.asarray(events)
+    flagged = np.asarray(decisions).astype(bool)
+    if ids.shape != flagged.shape:
+        raise ValueError("events and decisions must have the same length.")
+    fraud = ids != NO_EVENT
+    detected = pd.Series(flagged[fraud]).groupby(ids[fraud]).any()
+    detected.index.name = "event"
+    return detected.rename("detected")
+
+
 def event_detection(
     events: np.ndarray, decisions: np.ndarray, types: np.ndarray
 ) -> dict[str, float]:

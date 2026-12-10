@@ -280,6 +280,24 @@ def delay_cash_outs(
     return PerturbedLog(log, df.index[order])
 
 
+def fraud_transfers_between(
+    df: pd.DataFrame,
+    first_step: int,
+    last_step: int,
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> pd.Index:
+    """Index labels of the fraudulent transfers in an inclusive step range."""
+    steps = df[time_column].to_numpy()
+    mask = (
+        (df[target].to_numpy() == 1)
+        & (df["type"].astype(str).to_numpy() == TRANSFER)
+        & (steps >= first_step)
+        & (steps <= last_step)
+    )
+    return df.index[mask]
+
+
 def fraud_transfers_in(
     df: pd.DataFrame,
     bounds: StepBoundaries,
@@ -287,14 +305,9 @@ def fraud_transfers_in(
     time_column: str = "step",
 ) -> pd.Index:
     """Index labels of the fraudulent transfers in the test fold of ``bounds``."""
-    steps = df[time_column].to_numpy()
-    mask = (
-        (df[target].to_numpy() == 1)
-        & (df["type"].astype(str).to_numpy() == TRANSFER)
-        & (steps >= bounds.test_start)
-        & (steps <= bounds.test_end)
+    return fraud_transfers_between(
+        df, bounds.test_start, bounds.test_end, target, time_column
     )
-    return df.index[mask]
 
 
 def evaluate_perturbations(
