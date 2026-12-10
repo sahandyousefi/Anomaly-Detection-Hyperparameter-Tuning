@@ -55,7 +55,8 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |                              # threshold_adaptation.py, retraining.py,
 |   |                              # review_queue.py, cost_curves.py,
 |   |                              # audit_sampling.py, selective_labels.py,
-|   |                              # events.py, evasion.py, augmentation.py
+|   |                              # events.py, evasion.py, augmentation.py,
+|   |                              # account_ranking.py
 |   |-- explain/                   # shap_analysis.py, local_explanations.py,
 |   |                              # reason_codes.py, importance_comparison.py,
 |   |                              # stability.py
@@ -143,7 +144,6 @@ All earlier experiments assume that every transaction eventually receives a labe
 
 The evasion stress tests count a fraud event as detected when any of its rows is flagged, while every other result in the project is computed per row. A review team works events, not rows: a transfer and its cash-out are one theft, and a second alert on the same event adds review cost without adding recovery. The stress tests also show which evasions the point-in-time features cannot see by construction, such as parts of a transfer spread over consecutive steps. This phase reports results per event, adds features and training procedures aimed at the evasions found, and moves from transaction scores to a ranking of receiving accounts.
 
-- [ ] Receiving-account ranking: aggregate transaction scores per destination account into an account score, and evaluate the ranking of mule accounts (accounts that received a fraudulent transfer) with account-level PR-AUC on the test fold
 - [ ] `docs/methodology.md` and model card sections on event-level evaluation, the new features, augmentation, and the account ranking, with their assumptions
 
 ## Requires the PaySim file
@@ -265,3 +265,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-09: Rolling-window account aggregates, part 3: ablation of the window features under amount splitting and spread splitting, with event recall per setting and per window length
 - [x] 2026-12-10: Evasion-augmented training, part 1: `evaluation/augmentation.py` adds split and spread copies of the training-fold fraud transfers, with point-in-time features rebuilt on the edited log, to the training fold only; paired block bootstrap of an event recall difference
 - [x] 2026-12-10: Evasion-augmented training, part 2: `evasion-augmentation` command fitting the model with and without the copies, and comparing clean and evasion test event recall through a paired bootstrap over steps
+- [x] 2026-12-10: Receiving-account ranking: aggregate transaction scores per destination account into an account score, and evaluate the ranking of mule accounts (accounts that received a fraudulent transfer) with account-level PR-AUC on the test fold

@@ -55,6 +55,7 @@ def test_report_covers_training_outputs(outputs: Path) -> None:
         "## Threshold adapted to the estimated fraud rate",
         "## Recall estimated from an audit of unflagged rows",
         "## Detection per fraud event",
+        "## Ranking of receiving accounts",
         "## Cost curves",
     ):
         assert heading in report

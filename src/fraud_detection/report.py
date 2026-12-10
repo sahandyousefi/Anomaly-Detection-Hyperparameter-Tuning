@@ -35,6 +35,7 @@ from typing import Any
 import pandas as pd
 
 from fraud_detection.evaluate import markdown_table
+from fraud_detection.evaluation.account_ranking import AGGREGATIONS
 from fraud_detection.evaluation.retraining import DRIFT, STATIC
 from fraud_detection.monitoring.drift import SCORE_COLUMN
 
@@ -284,6 +285,26 @@ def event_section(event_level: dict[str, Any]) -> str:
     return note + "\n".join(lines) + "\n"
 
 
+def account_ranking_section(ranking: dict[str, Any]) -> str:
+    """Account-level PR-AUC and R-precision of each score aggregation."""
+    lines = ["| Aggregation | PR-AUC | R-precision |", "|---|---|---|"]
+    lines += [
+        f"| {name} | {_format_value(ranking[name]['pr_auc'])} "
+        f"| {_format_value(ranking[name]['r_precision'])} |"
+        for name in AGGREGATIONS
+        if name in ranking
+    ]
+    note = (
+        f"{ranking['accounts']} accounts receive a transfer in the test fold, "
+        f"of which {ranking['mule_accounts']} receive a fraudulent one (mule "
+        f"share {_format_value(ranking['mule_share'])}, the PR-AUC of a "
+        "random ranking). Each account is scored by aggregating the scores of "
+        "the test rows it receives. R-precision is the precision "
+        "among as many top-ranked accounts as there are mules.\n\n"
+    )
+    return note + "\n".join(lines) + "\n"
+
+
 def threshold_adaptation_section(table: pd.DataFrame) -> str:
     """Test cost of the fixed threshold against the prior-adapted Bayes rules."""
     note = (
@@ -477,6 +498,11 @@ def build_report(
         sections += [
             "## Detection per fraud event\n",
             event_section(metrics["event_level"]),
+        ]
+    if "account_ranking" in metrics:
+        sections += [
+            "## Ranking of receiving accounts\n",
+            account_ranking_section(metrics["account_ranking"]),
         ]
     if "cost_curve" in metrics:
         sections += [

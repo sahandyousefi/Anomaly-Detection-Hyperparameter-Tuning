@@ -90,6 +90,11 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
     assert events["events"] == result.splits.loc["test", "positives"] // 2
     assert row_recall <= events["event_recall"] <= min(1.0, 2 * row_recall)
     assert 0 <= events["amount_recall"] <= 1
+    ranking = result.account_ranking
+    assert 0 < ranking["mule_accounts"] < ranking["accounts"]
+    for aggregation in ("max", "mean", "noisy_or"):
+        # No ranking does worse than the worst order, which sits near the share
+        assert 0 < ranking[aggregation]["pr_auc"] <= 1
 
 
 def test_audit_of_a_small_sample(config_path: Path, tmp_path: Path) -> None:

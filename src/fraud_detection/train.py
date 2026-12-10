@@ -31,7 +31,9 @@ cost-curve envelope in ``metrics.json`` (``cost_curve``), the recall of the
 threshold estimated from the alerts and a random audit of the unflagged test
 rows in ``metrics.json`` (``audit``, when ``evaluation.audit_sample_size`` is
 set), detection per fraud event (a transfer and its cash-out) with the share
-of the stolen amount caught in ``metrics.json`` (``event_level``),
+of the stolen amount caught in ``metrics.json`` (``event_level``), the
+account-level PR-AUC of receiving accounts ranked by their aggregated
+transaction scores in ``metrics.json`` (``account_ranking``),
 ``figures/`` with the test
 precision-recall curve at the chosen threshold and the test reliability
 diagram, and ``artifact/``, a
@@ -72,6 +74,7 @@ from fraud_detection.data.resample import ModelingFolds, prepare_modeling_folds
 from fraud_detection.data.split import TimeSplit, split_summary, time_split
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.data.versioning import data_fingerprint
+from fraud_detection.evaluation.account_ranking import account_ranking_report
 from fraud_detection.evaluation.audit_sampling import audit_report
 from fraud_detection.evaluation.calibration import (
     calibration_report,
@@ -180,6 +183,11 @@ class TrainingResult:
         Detection per fraud event on the test fold at the validation
         threshold (see :mod:`fraud_detection.evaluation.events`); ``None``
         when the test fold holds no fraud.
+    account_ranking
+        Ranking of the receiving accounts of the test fold by aggregated
+        transaction scores, with account-level PR-AUC and R-precision per
+        aggregation (see :mod:`fraud_detection.evaluation.account_ranking`);
+        ``None`` when the candidates hold no mule or no legitimate account.
     """
 
     model: FraudModel
@@ -200,6 +208,7 @@ class TrainingResult:
     cost_curve: dict[str, float] | None = None
     audit: dict[str, Any] | None = None
     event_level: dict[str, Any] | None = None
+    account_ranking: dict[str, Any] | None = None
 
 
 def load_dataset(config: Config, synthetic_rows: int | None = None) -> pd.DataFrame:
@@ -495,6 +504,9 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         cost_curve=cost_summary,
         audit=_audit(folds.y_test, test_scores, choice.threshold, config),
         event_level=_event_level(split.test, test_scores, choice.threshold, config),
+        account_ranking=account_ranking_report(
+            split.test, test_scores, config.data.target
+        ),
     )
 
 
@@ -576,6 +588,8 @@ def save_artifacts(
         metrics["audit"] = result.audit
     if result.event_level is not None:
         metrics["event_level"] = result.event_level
+    if result.account_ranking is not None:
+        metrics["account_ranking"] = result.account_ranking
     paths["metrics"].write_text(json.dumps(_json_safe(metrics), indent=2) + "\n")
     result.splits.to_csv(paths["splits"])
     if result.test_scores is not None:
