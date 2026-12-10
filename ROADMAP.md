@@ -145,6 +145,17 @@ All earlier experiments assume that every transaction eventually receives a labe
 The evasion stress tests count a fraud event as detected when any of its rows is flagged, while every other result in the project is computed per row. A review team works events, not rows: a transfer and its cash-out are one theft, and a second alert on the same event adds review cost without adding recovery. The stress tests also show which evasions the point-in-time features cannot see by construction, such as parts of a transfer spread over consecutive steps. This phase reports results per event, adds features and training procedures aimed at the evasions found, and moves from transaction scores to a ranking of receiving accounts.
 
 
+## Phase 15: Generalisation of evasion defences and account-level uncertainty
+
+Phase 14 trains on one evasion edit and tests on the same edit, which is the most favourable case, and leaves open whether a gain comes from the new pattern or from the extra positive weight of the copies. The stress tests apply one strategy at a time, although an adversary can combine them, and the account ranking is reported without a sampling interval. This phase separates the two effects of augmentation, measures how far it generalises to edits it was not trained on, combines strategies, and adds intervals at the account level.
+
+- [ ] Copy weighting: give each part of a split training transfer the weight $1/k$, so that each transfer adds the weight of one row, and compare weighted and unweighted augmentation with the reference model
+- [ ] Generalisation grid: augmentation with one training edit $(m, s)$ evaluated on a grid of test edits $(m', s')$, with the event recall difference and its paired interval per cell
+- [ ] Randomised training edits: draw $m$ and $s$ per training transfer from given sets, and evaluate on the same grid as the fixed edits
+- [ ] Combined evasion: spread splitting together with a delayed cash-out, scored at the fixed threshold, with event recall per $(m, s, d)$
+- [ ] Block bootstrap intervals for the account ranking: resample the steps of each account's first received transfer, with the paired difference in account-level PR-AUC of each aggregation from `max`
+- [ ] `docs/methodology.md` and model card sections on copy weighting, the generalisation grid, combined evasion, and the account-level intervals, with their assumptions
+
 ## Requires the PaySim file
 
 These items need the real dataset, which is not available in CI. They are run locally and are not part of the ordered phases.
