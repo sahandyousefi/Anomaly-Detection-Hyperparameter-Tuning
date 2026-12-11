@@ -16,6 +16,7 @@ from fraud_detection.evaluation.evasion import (
     fraud_transfers_in,
     paired_cash_outs,
     split_transfers,
+    spread_and_delay,
     spread_parts,
     unchanged,
 )
@@ -353,6 +354,77 @@ def test_cli_spread_splitting(tmp_path: Path) -> None:
     assert table["events"].nunique() == 1
     markdown = (out / "evasion_spread_splitting.md").read_text()
     assert markdown.startswith("| parts | steps |")
+
+
+def test_spread_and_delay_edits_both_hops():
+    df = pd.DataFrame(
+        [
+            _row(step=5, amount=800.0, oldbalanceOrg=800.0),
+            _row(step=5, type="CASH_OUT", nameOrig="C2", nameDest="C9"),
+            _row(step=9, type="PAYMENT", nameDest="M1", isFraud=0),
+        ]
+    )
+    perturbed = spread_and_delay(df, [0], 4, 2, 3, first_step=0)
+    assert perturbed.log["step"].is_monotonic_increasing
+    steps = perturbed.log.groupby(perturbed.source)["step"].apply(list)
+    assert steps.to_dict() == {0: [4, 4, 5, 5], 1: [8], 2: [9]}
+    parts = perturbed.log[perturbed.source == 0]
+    assert parts["amount"].sum() == pytest.approx(800.0)
+
+
+def test_spread_and_delay_reduces_to_each_edit(log):
+    bounds = compute_step_boundaries(1, 60, SplitConfig(0.7, 0.15, 0.15))
+    transfers = fraud_transfers_in(log, bounds)
+    start, end = bounds.test_start, bounds.test_end
+    no_delay = spread_and_delay(log, transfers, 4, 2, 0, None, start, end)
+    spread = spread_parts(split_transfers(log, transfers, 4), 2, start)
+    pd.testing.assert_frame_equal(no_delay.log, spread.log)
+    assert no_delay.source.equals(spread.source)
+    one_part = spread_and_delay(log, transfers, 1, 2, 3, None, start, end)
+    cash_outs = paired_cash_outs(log, transfers)
+    delayed = delay_cash_outs(log, cash_outs, 3, end)
+    pd.testing.assert_frame_equal(one_part.log, delayed.log)
+    assert one_part.source.equals(delayed.source)
+
+
+def test_combined_strategy_crosses_parts_steps_and_delays(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    combined = evasion_from_config(
+        log, config, "spread-and-delay", (2, 4), steps=(1, 2), delays=(0, 2)
+    )
+    table = combined.table
+    assert table.index.names == ["parts", "steps", "delay"]
+    assert len(table) == 8
+    assert table["events"].nunique() == 1
+    assert set(combined.truncated) == set(table.index)
+    spread = evasion_from_config(log, config, "spread-splitting", (2, 4), steps=(1, 2))
+    assert combined.threshold == spread.threshold
+    no_delay = table.xs(0, level="delay")
+    pd.testing.assert_frame_equal(no_delay, spread.table, check_names=False)
+
+
+def test_cli_spread_and_delay(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    strategy = ["--strategy", "spread-and-delay", "--parts", "4", "--steps", "2"]
+    assert cli.main(["evasion", *strategy, "--delays", "0", "3", *args]) == 0
+    run = json.loads((out / "evasion_spread_and_delay_run.json").read_text())
+    assert run["settings"] == {
+        "parts": [4],
+        "steps": [2],
+        "delay": [0, 3],
+        "cap": None,
+    }
+    assert set(run["truncated_edits"]) == {"4,2,0", "4,2,3"}
+    table = pd.read_csv(out / "evasion_spread_and_delay.csv", index_col=[0, 1, 2])
+    assert list(table.index) == [(4, 2, 0), (4, 2, 3)]
+    markdown = (out / "evasion_spread_and_delay.md").read_text()
+    assert markdown.startswith("| parts | steps | delay |")
 
 
 def test_window_ablation_refits_per_window_length(log):

@@ -42,6 +42,16 @@ Delayed cash-out
     cash-out recall; the test measures which effect dominates for a given
     model. Amounts and balances are unchanged.
 
+Spread splitting with a delayed cash-out
+    The cash-outs paired with the fraudulent transfers are first delayed by
+    :math:`d` steps as above, then the transfers are split into :math:`k`
+    parts on :math:`s` steps as for spread splitting, so the inflow is spread
+    out and the outflow follows later. The two edits act on different rows,
+    and the strategies above are the special cases :math:`d = 0` and
+    :math:`m = 1` (without a cap). The combination tests whether the
+    features that recognise one edit still do so when the other is applied
+    at the same time.
+
 All strategies are evaluated per fraud event, defined as a fraudulent
 transfer together with the cash-out of its receiving account in the same step
 of the unedited log (:mod:`fraud_detection.evaluation.events`): an event is
@@ -299,6 +309,51 @@ def delay_cash_outs(
     log = df.iloc[order].reset_index(drop=True)
     log[time_column] = steps[order].astype(df[time_column].dtype)
     return PerturbedLog(log, df.index[order])
+
+
+def spread_and_delay(
+    df: pd.DataFrame,
+    transfers: pd.Index | Sequence[Any],
+    n_parts: int,
+    n_steps: int,
+    delay: int,
+    cap: float | None = None,
+    first_step: int | None = None,
+    last_step: int | None = None,
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> PerturbedLog:
+    """Delay the paired cash-outs, then split and spread the transfers.
+
+    Parameters
+    ----------
+    df
+        Transactions in PaySim layout.
+    transfers
+        Index labels of the fraudulent transfers to edit; their paired
+        cash-outs (:func:`paired_cash_outs`) are delayed.
+    n_parts, cap
+        As for :func:`split_transfers`.
+    n_steps, first_step
+        As for :func:`spread_parts`.
+    delay, last_step
+        As for :func:`delay_cash_outs`.
+    target
+        Binary label column.
+    time_column
+        Step column.
+
+    Returns
+    -------
+    PerturbedLog
+        Edited log sorted by step, with source labels of ``df``.
+    """
+    transfers = pd.Index(transfers)
+    cash_outs = paired_cash_outs(df, transfers, target, time_column)
+    delayed = delay_cash_outs(df, cash_outs, delay, last_step, time_column)
+    relabelled = delayed.log.set_axis(delayed.source)
+    split = split_transfers(relabelled, transfers, n_parts, cap)
+    return spread_parts(split, n_steps, first_step, time_column)
 
 
 def fraud_transfers_between(

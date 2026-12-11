@@ -7,7 +7,9 @@ the test fold with one evasion strategy
 features, and scores the edited test fold at the fixed threshold. Written to
 the output directory: ``evasion_<strategy>.csv`` and ``.md`` with one row per
 setting, and ``evasion_<strategy>_run.json`` with the data source, seed,
-threshold, and strategy settings, so both strategies can share a directory.
+threshold, and strategy settings, so all strategies can share a directory.
+The ``spread-and-delay`` strategy crosses the parts, steps, and cash-out
+delays, with one row per :math:`(m, s, d)`.
 
 With ``--window-steps``, the stress test is repeated once per window length
 of the transfer aggregates (:mod:`fraud_detection.features.window`, 0 for
@@ -22,6 +24,8 @@ Usage::
     fraud-detection evasion --strategy delayed-cash-out --delays 0 1 6 24
     fraud-detection evasion --strategy spread-splitting --parts 4 8 --steps 1 2 4
     fraud-detection evasion --strategy spread-splitting --window-steps 0 6 24
+    fraud-detection evasion --strategy spread-and-delay --parts 4 8 --steps 1 4 \
+        --delays 0 1 6
 """
 
 from __future__ import annotations
@@ -39,7 +43,7 @@ import pandas as pd
 from fraud_detection import __version__
 from fraud_detection.config import Config, load_config, load_model_override
 from fraud_detection.data.resample import prepare_modeling_folds, with_row_weights
-from fraud_detection.data.split import TimeSplit, time_split
+from fraud_detection.data.split import StepBoundaries, TimeSplit, time_split
 from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.evasion import (
     PerturbedLog,
@@ -49,6 +53,7 @@ from fraud_detection.evaluation.evasion import (
     fraud_transfers_in,
     paired_cash_outs,
     split_transfers,
+    spread_and_delay,
     spread_parts,
 )
 from fraud_detection.evaluation.thresholds import select_threshold
@@ -63,15 +68,18 @@ STRATEGIES: dict[str, tuple[str, ...]] = {
     "amount-splitting": ("parts",),
     "delayed-cash-out": ("delay",),
     "spread-splitting": ("parts", "steps"),
+    "spread-and-delay": ("parts", "steps", "delay"),
 }
 DEFAULT_VALUES: dict[str, tuple[int, ...]] = {
     "amount-splitting": (1, 2, 4, 8),
     "delayed-cash-out": (0, 1, 6, 24),
     "spread-splitting": (2, 4, 8),
+    "spread-and-delay": (4, 8),
 }
 DEFAULT_SPREAD_STEPS: tuple[int, ...] = (1, 2, 4)
+DEFAULT_COMBINED_DELAYS: tuple[int, ...] = (0, 1, 6)
 
-Setting = int | tuple[int, int]
+Setting = int | tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -91,9 +99,9 @@ class EvasionOutput:
     truncated
         Number of edited events per setting that did not receive the full
         edit because the test fold ended: cash-outs placed on the last test
-        step for ``delayed-cash-out``, and transfers whose parts were
-        compressed at the first test step for ``spread-splitting``. Empty for
-        ``amount-splitting``.
+        step for ``delayed-cash-out``, transfers whose parts were compressed
+        at the first test step for ``spread-splitting``, and the sum of both
+        for ``spread-and-delay``. Empty for ``amount-splitting``.
     """
 
     strategy: str
@@ -200,6 +208,45 @@ def _spread_logs(
     return logs, truncated
 
 
+def _combined_logs(
+    df: pd.DataFrame,
+    transfers: pd.Index,
+    parts: tuple[int, ...],
+    steps: tuple[int, ...],
+    delays: tuple[int, ...],
+    cap: float | None,
+    bounds: StepBoundaries,
+    config: Config,
+) -> tuple[dict[Setting, PerturbedLog], dict[Setting, int]]:
+    time_column = config.data.time_column
+    cash_outs = paired_cash_outs(df, transfers, config.data.target, time_column)
+    moved = df.loc[cash_outs, time_column]
+    logs: dict[Setting, PerturbedLog] = {}
+    truncated: dict[Setting, int] = {}
+    for m in parts:
+        split = split_transfers(df, transfers, m, cap)
+        for s in steps:
+            spread = _spread_truncations(
+                df, split, transfers, s, bounds.test_start, time_column
+            )
+            for d in delays:
+                logs[(m, s, d)] = spread_and_delay(
+                    df,
+                    transfers,
+                    m,
+                    s,
+                    d,
+                    cap,
+                    bounds.test_start,
+                    bounds.test_end,
+                    config.data.target,
+                    time_column,
+                )
+                late = int((moved + d > bounds.test_end).sum())
+                truncated[(m, s, d)] = spread + late
+    return logs, truncated
+
+
 def evasion_from_config(
     df: pd.DataFrame,
     config: Config,
@@ -207,6 +254,7 @@ def evasion_from_config(
     values: tuple[int, ...] | None = None,
     cap: float | None = None,
     steps: tuple[int, ...] | None = None,
+    delays: tuple[int, ...] | None = None,
 ) -> EvasionOutput:
     """Fit the detector and score the test fold under one evasion strategy.
 
@@ -227,8 +275,11 @@ def evasion_from_config(
         Largest amount of a part for the splitting strategies, or ``None``.
     steps
         Numbers of consecutive steps the parts occupy, for
-        ``spread-splitting``; crossed with ``values``. Defaults to
-        :data:`DEFAULT_SPREAD_STEPS`.
+        ``spread-splitting`` and ``spread-and-delay``; crossed with
+        ``values``. Defaults to :data:`DEFAULT_SPREAD_STEPS`.
+    delays
+        Cash-out delays of ``spread-and-delay``, crossed with ``values`` and
+        ``steps``. Defaults to :data:`DEFAULT_COMBINED_DELAYS`.
 
     Returns
     -------
@@ -239,6 +290,7 @@ def evasion_from_config(
         raise ValueError(f"Unknown evasion strategy: {strategy!r}.")
     values = DEFAULT_VALUES[strategy] if values is None else values
     steps = DEFAULT_SPREAD_STEPS if steps is None else steps
+    delays = DEFAULT_COMBINED_DELAYS if delays is None else delays
     seed_everything(config.seed)
     time_column = config.data.time_column
     target = config.data.target
@@ -256,6 +308,11 @@ def evasion_from_config(
         edited = transfers
         logs, truncated = _spread_logs(
             df, transfers, values, steps, cap, bounds.test_start, time_column
+        )
+    elif strategy == "spread-and-delay":
+        edited = transfers.append(paired_cash_outs(df, transfers, target, time_column))
+        logs, truncated = _combined_logs(
+            df, transfers, values, steps, delays, cap, bounds, config
         )
     else:
         edited = paired_cash_outs(df, transfers, target, time_column)
@@ -292,12 +349,13 @@ def window_ablation(
     values: tuple[int, ...] | None = None,
     cap: float | None = None,
     steps: tuple[int, ...] | None = None,
+    delays: tuple[int, ...] | None = None,
 ) -> pd.DataFrame:
     """Repeat one stress test with and without the windowed transfer features.
 
     Parameters
     ----------
-    df, config, strategy, values, cap, steps
+    df, config, strategy, values, cap, steps, delays
         As for :func:`evasion_from_config`.
     windows
         Window lengths :math:`h` of the transfer aggregates, one refit each;
@@ -316,7 +374,13 @@ def window_ablation(
     for h in windows:
         features = replace(config.features, window_steps=h)
         output = evasion_from_config(
-            df, replace(config, features=features), strategy, values, cap, steps
+            df,
+            replace(config, features=features),
+            strategy,
+            values,
+            cap,
+            steps,
+            delays,
         )
         tables[h] = output.table.assign(threshold=output.threshold)
     return pd.concat(tables, names=["window_steps"])
@@ -353,6 +417,13 @@ def save_window_ablation(
     return paths
 
 
+_TRUNCATION_KEYS = {
+    "delayed-cash-out": "truncated_delays",
+    "spread-splitting": "truncated_spreads",
+    "spread-and-delay": "truncated_edits",
+}
+
+
 def _setting_label(key: Setting) -> str:
     return ",".join(map(str, key)) if isinstance(key, tuple) else str(key)
 
@@ -386,8 +457,7 @@ def save_evasion(
         "edited_test_rows": output.edited_rows,
     }
     if output.truncated:
-        delayed = output.strategy == "delayed-cash-out"
-        key = "truncated_delays" if delayed else "truncated_spreads"
+        key = _TRUNCATION_KEYS[output.strategy]
         run[key] = {_setting_label(k): v for k, v in output.truncated.items()}
     paths["run"].write_text(json.dumps(run, indent=2) + "\n")
     return paths
@@ -421,7 +491,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="M",
         help="Minimum parts per fraudulent transfer, for the splitting strategies"
         f" (default: {list(DEFAULT_VALUES['amount-splitting'])}, or"
-        f" {list(DEFAULT_VALUES['spread-splitting'])} for spread-splitting).",
+        f" {list(DEFAULT_VALUES['spread-splitting'])} for spread-splitting and"
+        f" {list(DEFAULT_VALUES['spread-and-delay'])} for spread-and-delay).",
     )
     parser.add_argument(
         "--steps",
@@ -429,8 +500,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         nargs="+",
         default=None,
         metavar="S",
-        help="Consecutive steps the parts occupy, for spread-splitting"
-        f" (default: {list(DEFAULT_SPREAD_STEPS)}).",
+        help="Consecutive steps the parts occupy, for spread-splitting and"
+        f" spread-and-delay (default: {list(DEFAULT_SPREAD_STEPS)}).",
     )
     parser.add_argument(
         "--delays",
@@ -439,7 +510,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="D",
         help="Cash-out delays in steps, for delayed-cash-out"
-        f" (default: {list(DEFAULT_VALUES['delayed-cash-out'])}).",
+        f" (default: {list(DEFAULT_VALUES['delayed-cash-out'])}) and"
+        f" spread-and-delay (default: {list(DEFAULT_COMBINED_DELAYS)}).",
     )
     parser.add_argument(
         "--cap",
@@ -473,14 +545,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _settings(args: argparse.Namespace) -> dict[str, Any]:
-    splitting = args.strategy != "delayed-cash-out"
-    given = args.parts if splitting else args.delays
+    delayed = args.strategy == "delayed-cash-out"
+    given = args.delays if delayed else args.parts
     values = DEFAULT_VALUES[args.strategy] if given is None else tuple(given)
     settings: dict[str, Any] = {STRATEGIES[args.strategy][0]: list(values)}
-    if args.strategy == "spread-splitting":
+    if args.strategy in ("spread-splitting", "spread-and-delay"):
         steps = DEFAULT_SPREAD_STEPS if args.steps is None else tuple(args.steps)
         settings["steps"] = list(steps)
-    if splitting:
+    if args.strategy == "spread-and-delay":
+        delays = DEFAULT_COMBINED_DELAYS if args.delays is None else args.delays
+        settings["delay"] = list(delays)
+    if not delayed:
         settings["cap"] = args.cap
     return settings
 
@@ -505,12 +580,15 @@ def run_from_args(args: argparse.Namespace) -> int:
     values = tuple(settings[names[0]])
     steps = settings.get("steps")
     steps = None if steps is None else tuple(steps)
+    delays = None
+    if args.strategy == "spread-and-delay":
+        delays = tuple(settings["delay"])
     target = args.output or config.paths.artifacts / "evasion"
     synthetic = args.synthetic_rows is not None
     if args.window_steps is not None:
         windows = tuple(args.window_steps)
         table = window_ablation(
-            df, config, args.strategy, windows, values, args.cap, steps
+            df, config, args.strategy, windows, values, args.cap, steps, delays
         )
         settings["window_steps"] = list(windows)
         paths = save_window_ablation(
@@ -518,7 +596,9 @@ def run_from_args(args: argparse.Namespace) -> int:
         )
         _log_ablation(table, paths["markdown"])
         return 0
-    output = evasion_from_config(df, config, args.strategy, values, args.cap, steps)
+    output = evasion_from_config(
+        df, config, args.strategy, values, args.cap, steps, delays
+    )
     paths = save_evasion(output, config, target, settings, synthetic)
     recall = output.table["event_recall"]
     logger.info(
