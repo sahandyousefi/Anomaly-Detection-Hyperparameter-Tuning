@@ -43,7 +43,7 @@ endif
 .DEFAULT_GOAL := help
 .PHONY: help install install-all data data-verify train train-tuned tune evaluate backtest \
 	label-delay retraining cost-weighting feedback-loop evasion evasion-window evasion-augmentation \
-	compare-runs report \
+	evasion-grid compare-runs report \
 	score test \
 	lint format check smoke serve docker-build docker-up clean
 
@@ -116,6 +116,10 @@ evasion-window: $(DATA_DEP)  ## Evasion recall with and without the windowed agg
 evasion-augmentation: $(DATA_DEP)  ## Event recall with and without evasion copies in training
 	$(CLI) evasion-augmentation --config $(CONFIG) --parts 4 --steps 2 \
 		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
+
+evasion-grid: $(DATA_DEP)  ## Augmented models scored on a grid of test edits
+	$(CLI) evasion-augmentation --config $(CONFIG) --parts 4 --steps 2 \
+		--grid-parts 1 2 4 8 --grid-steps 1 2 4 --output $(ARTIFACTS)/evasion $(DATA_ARGS)
 
 compare-runs:  ## Champion-challenger test of ARTIFACTS/model against model_tuned
 	@test -f $(ARTIFACTS)/model_tuned/test_scores.csv || { echo "Run make train-tuned first"; exit 1; }

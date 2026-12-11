@@ -25,10 +25,20 @@ Written to the output directory: ``evasion_augmentation.csv`` and ``.md``
 with one row per test log and model, and ``evasion_augmentation_run.json``
 with the data source, seed, thresholds, number of copies, and settings.
 
+With ``--grid-parts`` or ``--grid-steps``, the models fitted with one
+training edit :math:`(m, s)` are scored on every test edit :math:`(m', s')`
+of a grid instead (:func:`generalisation_grid`), with the recall difference
+and its paired interval per cell, and the results are written to
+``evasion_augmentation_grid.csv``, ``.md``, and ``_run.json``. Cells with
+:math:`(m', s') \ne (m, s)` measure how far the augmentation generalises to
+edits it was not trained on.
+
 Usage::
 
     fraud-detection evasion-augmentation --parts 4 --steps 2
     fraud-detection evasion-augmentation --parts 4 --test-parts 8 --test-steps 4
+    fraud-detection evasion-augmentation --parts 4 --steps 2 \
+        --grid-parts 1 2 4 8 --grid-steps 1 2 4
 """
 
 from __future__ import annotations
@@ -37,6 +47,7 @@ import argparse
 import json
 import logging
 import math
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -178,6 +189,103 @@ def _compare_on_log(
     return rows
 
 
+@dataclass(frozen=True)
+class _FittedModels:
+    table: pd.DataFrame
+    bounds: StepBoundaries
+    models: dict[str, tuple[FraudModel, float]]
+    copies: int
+    events: pd.Series
+    event_steps: pd.Series
+
+
+def _build(config: Config) -> Callable[[pd.DataFrame], pd.DataFrame]:
+    def build(log: pd.DataFrame) -> pd.DataFrame:
+        return build_features(log, config.features, config.data.time_column)
+
+    return build
+
+
+def _fit_models(
+    df: pd.DataFrame, config: Config, settings: AugmentationSettings
+) -> _FittedModels:
+    seed_everything(config.seed)
+    time_column = config.data.time_column
+    target = config.data.target
+    features = feature_columns(config.features)
+    build = _build(config)
+    table = build(df)
+    split = time_split(table, config.split, time_column)
+    copies = evasion_copies(
+        df,
+        split,
+        build,
+        settings.parts,
+        settings.steps,
+        settings.cap,
+        target,
+        time_column,
+    )
+    augmented = augment_training_fold(split, copies, time_column)
+    weights = copy_row_weights(split, copies)
+    models = {
+        REFERENCE: fit_on_split(split, config, features),
+        "augmented": fit_on_split(augmented, config, features),
+        "augmented_weighted": fit_on_split(augmented, config, features, weights),
+    }
+    events = fraud_events(df, target, time_column)
+    fraud = events != NO_EVENT
+    event_steps = df.loc[fraud, time_column].groupby(events[fraud]).min()
+    return _FittedModels(
+        table, split.boundaries, models, len(copies), events, event_steps
+    )
+
+
+def _evasion_log(
+    df: pd.DataFrame,
+    fitted: _FittedModels,
+    parts: int,
+    steps: int,
+    cap: float | None,
+    config: Config,
+) -> PerturbedLog:
+    time_column = config.data.time_column
+    transfers = fraud_transfers_in(df, fitted.bounds, config.data.target, time_column)
+    return spread_parts(
+        split_transfers(df, transfers, parts, cap),
+        steps,
+        fitted.bounds.test_start,
+        time_column,
+    )
+
+
+def _score_log(
+    df: pd.DataFrame,
+    fitted: _FittedModels,
+    perturbed: PerturbedLog | None,
+    config: Config,
+) -> dict[str, dict[str, float]]:
+    time_column = config.data.time_column
+    if perturbed is None:
+        features_table, source = fitted.table, df.index
+    else:
+        features_table, source = _build(config)(perturbed.log), perturbed.source
+    fold, fold_source = _test_rows(features_table, source, fitted.bounds, time_column)
+    return _compare_on_log(
+        fold,
+        fitted.events.reindex(fold_source).to_numpy(),
+        fitted.event_steps,
+        fitted.models,
+        feature_columns(config.features),
+        config.data.target,
+        config,
+    )
+
+
+def _thresholds(fitted: _FittedModels) -> dict[str, float]:
+    return {name: fitted.models[name][1] for name in MODELS}
+
+
 def augmentation_from_config(
     df: pd.DataFrame,
     config: Config,
@@ -205,67 +313,61 @@ def augmentation_from_config(
         which the augmented model is not better.
     """
     settings = settings or AugmentationSettings()
-    seed_everything(config.seed)
-    time_column = config.data.time_column
-    target = config.data.target
-    features = feature_columns(config.features)
-
-    def build(log: pd.DataFrame) -> pd.DataFrame:
-        return build_features(log, config.features, time_column)
-
-    table = build(df)
-    split = time_split(table, config.split, time_column)
-    copies = evasion_copies(
-        df,
-        split,
-        build,
-        settings.parts,
-        settings.steps,
-        settings.cap,
-        target,
-        time_column,
+    fitted = _fit_models(df, config, settings)
+    evasion = _evasion_log(
+        df, fitted, settings.test_parts, settings.test_steps, settings.cap, config
     )
-    augmented = augment_training_fold(split, copies, time_column)
-    weights = copy_row_weights(split, copies)
-    models = {
-        REFERENCE: fit_on_split(split, config, features),
-        "augmented": fit_on_split(augmented, config, features),
-        "augmented_weighted": fit_on_split(augmented, config, features, weights),
-    }
-
-    bounds = split.boundaries
-    events = fraud_events(df, target, time_column)
-    fraud = events != NO_EVENT
-    event_steps = df.loc[fraud, time_column].groupby(events[fraud]).min()
-    transfers = fraud_transfers_in(df, bounds, target, time_column)
-    evasion = spread_parts(
-        split_transfers(df, transfers, settings.test_parts, settings.cap),
-        settings.test_steps,
-        bounds.test_start,
-        time_column,
-    )
-    logs: dict[str, tuple[pd.DataFrame, PerturbedLog | None]] = {
-        "clean": (table, None),
-        "evasion": (build(evasion.log), evasion),
-    }
     rows = {}
-    for key, (features_table, perturbed) in logs.items():
-        source = df.index if perturbed is None else perturbed.source
-        fold, fold_source = _test_rows(features_table, source, bounds, time_column)
-        per_model = _compare_on_log(
-            fold,
-            events.reindex(fold_source).to_numpy(),
-            event_steps,
-            models,
-            features,
-            target,
-            config,
-        )
+    for key, perturbed in (("clean", None), ("evasion", evasion)):
+        per_model = _score_log(df, fitted, perturbed, config)
         rows.update({(key, name): row for name, row in per_model.items()})
     result = pd.DataFrame.from_dict(rows, orient="index")
     result.index.names = ["test_log", "model"]
-    thresholds = {name: models[name][1] for name in MODELS}
-    return AugmentationOutput(result, thresholds, len(copies))
+    return AugmentationOutput(result, _thresholds(fitted), fitted.copies)
+
+
+def generalisation_grid(
+    df: pd.DataFrame,
+    config: Config,
+    settings: AugmentationSettings,
+    test_parts: Sequence[int],
+    test_steps: Sequence[int],
+) -> AugmentationOutput:
+    """Score the models of one training edit on a grid of test edits.
+
+    Parameters
+    ----------
+    df
+        Raw transactions in PaySim layout.
+    config
+        Experiment configuration, as for :func:`augmentation_from_config`.
+    settings
+        Training edit and cap; the test fields are ignored.
+    test_parts, test_steps
+        Minimum parts :math:`m'` and steps :math:`s'` of the test edits,
+        crossed. Without a cap, :math:`m' = 1` leaves the test log unedited.
+
+    Returns
+    -------
+    AugmentationOutput
+        One row per test edit and model, indexed by ``test_parts``,
+        ``test_steps``, and ``model``, with the columns of
+        :func:`augmentation_from_config`.
+    """
+    if not test_parts or not test_steps:
+        raise ValueError("test_parts and test_steps must not be empty.")
+    if min(test_parts) < 1 or min(test_steps) < 1:
+        raise ValueError("Test parts and steps must be at least 1.")
+    fitted = _fit_models(df, config, settings)
+    rows = {}
+    for m in test_parts:
+        for s in test_steps:
+            perturbed = _evasion_log(df, fitted, m, s, settings.cap, config)
+            per_model = _score_log(df, fitted, perturbed, config)
+            rows.update({(m, s, name): row for name, row in per_model.items()})
+    result = pd.DataFrame.from_dict(rows, orient="index")
+    result.index.names = ["test_parts", "test_steps", "model"]
+    return AugmentationOutput(result, _thresholds(fitted), fitted.copies)
 
 
 def save_augmentation(
@@ -274,10 +376,16 @@ def save_augmentation(
     output_dir: Path,
     settings: AugmentationSettings,
     synthetic: bool = False,
+    grid: dict[str, list[int]] | None = None,
 ) -> dict[str, Path]:
-    """Write the comparison table and run metadata."""
+    """Write the comparison table and run metadata.
+
+    With ``grid`` (the ``test_parts`` and ``test_steps`` of
+    :func:`generalisation_grid`), the files are named
+    ``evasion_augmentation_grid`` and the grid is recorded in the metadata.
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
-    stem = "evasion_augmentation"
+    stem = "evasion_augmentation" if grid is None else "evasion_augmentation_grid"
     paths = {
         "csv": output_dir / f"{stem}.csv",
         "markdown": output_dir / f"{stem}.md",
@@ -297,6 +405,10 @@ def save_augmentation(
         "bootstrap_resamples": config.evaluation.bootstrap_resamples,
         "confidence_level": config.evaluation.confidence_level,
     }
+    if grid is not None:
+        for key in ("test_parts", "test_steps"):
+            run["settings"].pop(key)
+        run["grid"] = grid
     paths["run"].write_text(json.dumps(run, indent=2) + "\n")
     return paths
 
@@ -347,6 +459,23 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="Largest amount of a part, for both edits.",
     )
     parser.add_argument(
+        "--grid-parts",
+        type=int,
+        nargs="+",
+        default=None,
+        metavar="M",
+        help="Score a grid of test edits with these minimum parts, crossed with"
+        " --grid-steps, and write the generalisation grid instead.",
+    )
+    parser.add_argument(
+        "--grid-steps",
+        type=int,
+        nargs="+",
+        default=None,
+        metavar="S",
+        help="Consecutive steps of the test edits of the grid (default: --steps).",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -371,6 +500,14 @@ def _settings(args: argparse.Namespace) -> AugmentationSettings:
     )
 
 
+def _grid(args: argparse.Namespace) -> dict[str, list[int]] | None:
+    if args.grid_parts is None and args.grid_steps is None:
+        return None
+    parts = [args.parts] if args.grid_parts is None else list(args.grid_parts)
+    steps = [args.steps] if args.grid_steps is None else list(args.grid_steps)
+    return {"test_parts": parts, "test_steps": steps}
+
+
 def run_from_args(args: argparse.Namespace) -> int:
     """Execute the ``evasion-augmentation`` command from parsed arguments."""
     config = load_config(args.config)
@@ -378,15 +515,23 @@ def run_from_args(args: argparse.Namespace) -> int:
         config = replace(config, model=load_model_override(args.params))
     df = load_dataset(config, args.synthetic_rows)
     settings = _settings(args)
-    output = augmentation_from_config(df, config, settings)
+    grid = _grid(args)
+    if grid is None:
+        output = augmentation_from_config(df, config, settings)
+    else:
+        output = generalisation_grid(
+            df, config, settings, grid["test_parts"], grid["test_steps"]
+        )
     target = args.output or config.paths.artifacts / "evasion"
     paths = save_augmentation(
-        output, config, target, settings, args.synthetic_rows is not None
+        output, config, target, settings, args.synthetic_rows is not None, grid
     )
     difference = output.table["recall_difference"].dropna()
     logger.info(
         "Event recall difference from the reference: %s; table in %s",
-        ", ".join(f"{log}/{model} {d:.3f}" for (log, model), d in difference.items()),
+        ", ".join(
+            "/".join(map(str, key)) + f" {d:.3f}" for key, d in difference.items()
+        ),
         paths["markdown"],
     )
     return 0

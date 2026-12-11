@@ -13,6 +13,7 @@ from fraud_detection.evasion_augmentation import (
     MODELS,
     AugmentationSettings,
     augmentation_from_config,
+    generalisation_grid,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -85,6 +86,43 @@ def test_without_resamples_no_interval_is_computed(log, config):
     assert augmented["recall_difference"].notna().all()
 
 
+@pytest.fixture(scope="module")
+def grid(log, config):
+    settings = AugmentationSettings(parts=3, steps=2)
+    return generalisation_grid(log, config, settings, (1, 3), (1, 2))
+
+
+def test_grid_scores_every_model_on_every_test_edit(grid):
+    table = grid.table
+    assert table.index.names == ["test_parts", "test_steps", "model"]
+    assert list(table.index) == [
+        (m, s, model) for m in (1, 3) for s in (1, 2) for model in MODELS
+    ]
+    assert table["events"].nunique() == 1
+
+
+def test_grid_cells_match_the_single_comparison(grid, output):
+    trained = grid.table.loc[(3, 2)]
+    single = output.table.loc["evasion"]
+    pd.testing.assert_frame_equal(trained, single, check_names=False)
+    clean = grid.table.loc[(1, 1)]
+    pd.testing.assert_frame_equal(clean, output.table.loc["clean"], check_names=False)
+    assert grid.thresholds == output.thresholds
+
+
+def test_one_test_part_leaves_the_log_unedited(grid):
+    table = grid.table
+    pd.testing.assert_frame_equal(table.loc[(1, 1)], table.loc[(1, 2)])
+
+
+def test_grid_rejects_empty_or_invalid_edits(log, config):
+    settings = AugmentationSettings(parts=2)
+    with pytest.raises(ValueError, match="empty"):
+        generalisation_grid(log, config, settings, (), (1,))
+    with pytest.raises(ValueError, match="at least 1"):
+        generalisation_grid(log, config, settings, (0, 2), (1,))
+
+
 def test_cli_writes_outputs(tmp_path: Path) -> None:
     raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
     raw["model"]["params"] = PARAMS
@@ -110,3 +148,22 @@ def test_cli_writes_outputs(tmp_path: Path) -> None:
     assert len(table) == 2 * len(MODELS)
     markdown = (out / "evasion_augmentation.md").read_text()
     assert markdown.startswith("| test_log | model |")
+
+
+def test_cli_writes_the_grid(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    raw["evaluation"]["bootstrap_resamples"] = 0
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    options = ["--parts", "4", "--steps", "2", "--grid-parts", "1", "4", "8"]
+    assert cli.main(["evasion-augmentation", *options, *args]) == 0
+    run = json.loads((out / "evasion_augmentation_grid_run.json").read_text())
+    assert run["grid"] == {"test_parts": [1, 4, 8], "test_steps": [2]}
+    assert run["settings"] == {"parts": 4, "steps": 2, "cap": None}
+    table = pd.read_csv(out / "evasion_augmentation_grid.csv", index_col=[0, 1, 2])
+    assert list(table.index.names) == ["test_parts", "test_steps", "model"]
+    assert len(table) == 3 * len(MODELS)
+    assert not (out / "evasion_augmentation.csv").exists()
