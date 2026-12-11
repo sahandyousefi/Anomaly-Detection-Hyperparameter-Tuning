@@ -26,18 +26,31 @@ cash-outs of the edited log are not added. Weighting each part by
 one row, which separates the effect of the new pattern from that of the
 extra positive weight.
 
+With :func:`random_evasion_copies`, the edit is drawn per transfer:
+:math:`m` and :math:`s` are sampled independently and uniformly from given
+sets, so the copies cover several edits at the same total number of
+transfers. A model trained on one fixed edit can learn that edit alone; a
+mixture of edits is a simple form of the domain randomisation of Tobin et
+al. (2017), applied to the fraud edit instead of the simulator.
+
 References
 ----------
 Goodfellow, I. J., Shlens, J., and Szegedy, C. (2015). Explaining and
 harnessing adversarial examples. *International Conference on Learning
 Representations*.
+
+Tobin, J., Fong, R., Ray, A., Schneider, J., Zaremba, W., and Abbeel, P.
+(2017). Domain randomization for transferring deep neural networks from
+simulation to the real world. *IEEE/RSJ International Conference on
+Intelligent Robots and Systems*, 23-30.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 
+import numpy as np
 import pandas as pd
 
 from fraud_detection.data.split import TimeSplit
@@ -48,6 +61,40 @@ from fraud_detection.evaluation.evasion import (
 )
 
 COPY_PARTS = "copy_parts"
+
+
+def _training_transfers(
+    df: pd.DataFrame, split: TimeSplit, target: str, time_column: str
+) -> pd.Index:
+    bounds = split.boundaries
+    transfers = fraud_transfers_between(
+        df, bounds.train_start, bounds.train_end, target, time_column
+    )
+    if transfers.empty:
+        raise ValueError("The training fold holds no fraudulent transfer.")
+    return transfers
+
+
+def _copies(
+    df: pd.DataFrame,
+    split: TimeSplit,
+    build: Callable[[pd.DataFrame], pd.DataFrame],
+    transfers: pd.Index,
+    n_parts: int | pd.Series,
+    n_steps: int | pd.Series,
+    cap: float | None,
+    time_column: str,
+) -> pd.DataFrame:
+    edited = spread_parts(
+        split_transfers(df, transfers, n_parts, cap),
+        n_steps,
+        split.boundaries.train_start,
+        time_column,
+    )
+    parts = edited.source.value_counts().reindex(edited.source).to_numpy()
+    keep = edited.source.isin(transfers) & (parts > 1)
+    table = build(edited.log).assign(**{COPY_PARTS: parts})
+    return table.loc[keep].reset_index(drop=True)
 
 
 def evasion_copies(
@@ -93,22 +140,75 @@ def evasion_copies(
     """
     if n_parts < 2:
         raise ValueError("n_parts must be at least 2 for the copies to differ.")
-    bounds = split.boundaries
-    transfers = fraud_transfers_between(
-        df, bounds.train_start, bounds.train_end, target, time_column
-    )
-    if transfers.empty:
-        raise ValueError("The training fold holds no fraudulent transfer.")
-    edited = spread_parts(
-        split_transfers(df, transfers, n_parts, cap),
-        n_steps,
-        bounds.train_start,
-        time_column,
-    )
-    parts = edited.source.value_counts().reindex(edited.source).to_numpy()
-    keep = edited.source.isin(transfers) & (parts > 1)
-    table = build(edited.log).assign(**{COPY_PARTS: parts})
-    return table.loc[keep].reset_index(drop=True)
+    transfers = _training_transfers(df, split, target, time_column)
+    return _copies(df, split, build, transfers, n_parts, n_steps, cap, time_column)
+
+
+def draw_edits(
+    transfers: pd.Index,
+    parts_choices: Sequence[int],
+    steps_choices: Sequence[int],
+    seed: int,
+) -> tuple[pd.Series, pd.Series]:
+    """Draw the parts and steps of each transfer uniformly from given sets.
+
+    Parameters
+    ----------
+    transfers
+        Index labels of the transfers to edit.
+    parts_choices
+        Candidate minimum numbers of parts, each at least 2.
+    steps_choices
+        Candidate numbers of steps, each at least 1.
+    seed
+        Seed of the generator; the draw depends only on it and the order of
+        ``transfers``.
+
+    Returns
+    -------
+    tuple of pandas.Series
+        Parts and steps indexed by ``transfers``, drawn independently.
+    """
+    if not parts_choices or not steps_choices:
+        raise ValueError("parts_choices and steps_choices must not be empty.")
+    if min(parts_choices) < 2:
+        raise ValueError("Every choice of parts must be at least 2.")
+    if min(steps_choices) < 1:
+        raise ValueError("Every choice of steps must be at least 1.")
+    rng = np.random.default_rng(seed)
+    parts = rng.choice(np.asarray(parts_choices, dtype="int64"), len(transfers))
+    steps = rng.choice(np.asarray(steps_choices, dtype="int64"), len(transfers))
+    return pd.Series(parts, index=transfers), pd.Series(steps, index=transfers)
+
+
+def random_evasion_copies(
+    df: pd.DataFrame,
+    split: TimeSplit,
+    build: Callable[[pd.DataFrame], pd.DataFrame],
+    parts_choices: Sequence[int],
+    steps_choices: Sequence[int],
+    seed: int,
+    cap: float | None = None,
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> pd.DataFrame:
+    """Copies of the training-fold fraud transfers with an edit drawn per transfer.
+
+    Parameters
+    ----------
+    df, split, build, cap, target, time_column
+        As for :func:`evasion_copies`.
+    parts_choices, steps_choices, seed
+        As for :func:`draw_edits`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per part, in the layout of :func:`evasion_copies`.
+    """
+    transfers = _training_transfers(df, split, target, time_column)
+    parts, steps = draw_edits(transfers, parts_choices, steps_choices, seed)
+    return _copies(df, split, build, transfers, parts, steps, cap, time_column)
 
 
 def _copy_labels(split: TimeSplit, n_copies: int) -> pd.RangeIndex:
@@ -179,4 +279,11 @@ def copy_row_weights(split: TimeSplit, copies: pd.DataFrame) -> pd.Series:
     return pd.concat([original, added])
 
 
-__all__ = ["COPY_PARTS", "augment_training_fold", "copy_row_weights", "evasion_copies"]
+__all__ = [
+    "COPY_PARTS",
+    "augment_training_fold",
+    "copy_row_weights",
+    "draw_edits",
+    "evasion_copies",
+    "random_evasion_copies",
+]

@@ -126,6 +126,23 @@ def test_split_rejects_invalid_requests(log):
         split_transfers(log, [], 2, cap=0.0)
 
 
+def test_parts_can_differ_per_transfer():
+    df = pd.DataFrame(
+        [
+            _row(step=1, amount=600.0, oldbalanceOrg=600.0),
+            _row(step=1, type="PAYMENT", nameDest="M1", isFraud=0),
+            _row(step=2, amount=900.0, oldbalanceOrg=900.0),
+        ]
+    )
+    perturbed = split_transfers(df, [0, 2], pd.Series({0: 2, 2: 3}))
+    assert perturbed.source.value_counts().to_dict() == {0: 2, 1: 1, 2: 3}
+    assert perturbed.log.loc[perturbed.source == 2, "amount"].tolist() == [300.0] * 3
+    with pytest.raises(ValueError, match="no value"):
+        split_transfers(df, [0, 2], pd.Series({0: 2}))
+    with pytest.raises(ValueError, match="at least 1"):
+        split_transfers(df, [0, 2], pd.Series({0: 2, 2: 0}))
+
+
 def test_rows_before_the_edit_keep_their_features(log):
     bounds = compute_step_boundaries(1, 60, SplitConfig(0.7, 0.15, 0.15))
     rows = fraud_transfers_in(log, bounds)
@@ -275,6 +292,22 @@ def test_spread_is_capped_by_parts_and_first_step():
     assert spread_parts(split, 3, first_step=2).log["step"].tolist() == [2, 2, 3]
     with pytest.raises(ValueError, match="n_steps"):
         spread_parts(split, 0)
+
+
+def test_steps_can_differ_per_transfer():
+    df = pd.DataFrame(
+        [
+            _row(step=5, amount=400.0, oldbalanceOrg=400.0),
+            _row(step=5, type="PAYMENT", nameDest="M1", isFraud=0),
+            _row(step=6, amount=400.0, oldbalanceOrg=400.0, nameDest="C8"),
+        ]
+    )
+    split = split_transfers(df, [0, 2], 2)
+    perturbed = spread_parts(split, pd.Series({0: 1, 2: 2}), first_step=0)
+    steps = perturbed.log.groupby(perturbed.source)["step"].apply(list)
+    assert steps.to_dict() == {0: [5, 5], 1: [5], 2: [5, 6]}
+    with pytest.raises(ValueError, match="no value"):
+        spread_parts(split, pd.Series({0: 1}))
 
 
 def test_one_step_spread_equals_amount_splitting(log):

@@ -11,7 +11,9 @@ from fraud_detection.evaluation.augmentation import (
     COPY_PARTS,
     augment_training_fold,
     copy_row_weights,
+    draw_edits,
     evasion_copies,
+    random_evasion_copies,
 )
 from fraud_detection.evaluation.evasion import fraud_transfers_between
 from fraud_detection.features.build import build_features
@@ -121,3 +123,46 @@ def test_copy_weights_need_the_part_counts(setup):
     _, split, _ = setup
     with pytest.raises(ValueError, match="copy_parts"):
         copy_row_weights(split, split.train.head(2))
+
+
+def test_drawn_edits_come_from_the_given_sets(setup):
+    df, split, _ = setup
+    transfers = _train_transfers(df, split)
+    parts, steps = draw_edits(transfers, (2, 4, 8), (1, 3), seed=7)
+    assert parts.index.equals(transfers) and steps.index.equals(transfers)
+    assert set(parts) <= {2, 4, 8} and set(steps) <= {1, 3}
+    assert len(set(parts)) > 1
+    again, _ = draw_edits(transfers, (2, 4, 8), (1, 3), seed=7)
+    pd.testing.assert_series_equal(parts, again)
+
+
+def test_drawn_edits_reject_invalid_sets(setup):
+    df, split, _ = setup
+    transfers = _train_transfers(df, split)
+    with pytest.raises(ValueError, match="empty"):
+        draw_edits(transfers, (), (1,), seed=0)
+    with pytest.raises(ValueError, match="parts"):
+        draw_edits(transfers, (1, 2), (1,), seed=0)
+    with pytest.raises(ValueError, match="steps"):
+        draw_edits(transfers, (2,), (0,), seed=0)
+
+
+def test_random_copies_follow_the_drawn_parts(setup):
+    df, split, build = setup
+    transfers = _train_transfers(df, split)
+    copies = random_evasion_copies(df, split, build, (2, 5), (1, 2), seed=3)
+    parts, _ = draw_edits(transfers, (2, 5), (1, 2), seed=3)
+    assert len(copies) == parts.sum()
+    assert sorted(copies[COPY_PARTS].unique()) == [2, 5]
+    assert copies["amount"].sum() == pytest.approx(df.loc[transfers, "amount"].sum())
+    bounds = split.boundaries
+    assert copies["step"].between(bounds.train_start, bounds.train_end).all()
+    weights = copy_row_weights(split, copies).drop(split.train.index)
+    assert weights.sum() == pytest.approx(len(transfers))
+
+
+def test_one_drawn_choice_equals_the_fixed_edit(setup):
+    df, split, build = setup
+    drawn = random_evasion_copies(df, split, build, (3,), (2,), seed=0)
+    fixed = evasion_copies(df, split, build, n_parts=3, n_steps=2)
+    pd.testing.assert_frame_equal(drawn, fixed)

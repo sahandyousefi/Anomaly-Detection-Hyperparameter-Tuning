@@ -117,8 +117,9 @@ evasion-augmentation: $(DATA_DEP)  ## Event recall with and without evasion copi
 	$(CLI) evasion-augmentation --config $(CONFIG) --parts 4 --steps 2 \
 		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
 
-evasion-grid: $(DATA_DEP)  ## Augmented models scored on a grid of test edits
+evasion-grid: $(DATA_DEP)  ## Fixed and drawn training edits scored on a grid of test edits
 	$(CLI) evasion-augmentation --config $(CONFIG) --parts 4 --steps 2 \
+		--random-parts 2 4 8 --random-steps 1 2 4 \
 		--grid-parts 1 2 4 8 --grid-steps 1 2 4 --output $(ARTIFACTS)/evasion $(DATA_ARGS)
 
 compare-runs:  ## Champion-challenger test of ARTIFACTS/model against model_tuned

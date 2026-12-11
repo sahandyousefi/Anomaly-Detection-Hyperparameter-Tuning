@@ -1,15 +1,21 @@
 r"""Evasion-augmented training driven by a configuration file.
 
-Fits the configured model three times on the same chronological folds: on
-the training fold as observed (``reference``), on the training fold augmented
-with split and spread copies of its fraudulent transfers (``augmented``,
-:mod:`fraud_detection.evaluation.augmentation`), and on the same augmented
-fold with each of the :math:`k` parts of a transfer weighted :math:`1 / k`
-(``augmented_weighted``), so that the copies add the weight of one row per
-transfer. Each model gets its own threshold on the unedited validation fold.
-All are then scored on two versions of the test fold: the clean log, and the
-log in which every fraudulent test transfer is split and spread with the test
-settings (:mod:`fraud_detection.evaluation.evasion`).
+Fits the configured model at least three times on the same chronological
+folds: on the training fold as observed (``reference``), on the training fold
+augmented with split and spread copies of its fraudulent transfers
+(``augmented``, :mod:`fraud_detection.evaluation.augmentation`), and on the
+same augmented fold with each of the :math:`k` parts of a transfer weighted
+:math:`1 / k` (``augmented_weighted``), so that the copies add the weight of
+one row per transfer. With ``--random-parts``, two further models are fitted
+on copies whose parts and steps are drawn per training transfer from given
+sets
+(:func:`~fraud_detection.evaluation.augmentation.random_evasion_copies`),
+unweighted and weighted, so a mixture of edits can be compared with the fixed
+edit on the same test logs or grid. Each model gets its own threshold on the
+unedited validation fold. All are then scored on two versions of the test
+fold: the clean log, and the log in which every fraudulent test transfer is
+split and spread with the test settings
+(:mod:`fraud_detection.evaluation.evasion`).
 
 For each version, the event recall of each augmented model is compared with
 the reference over the same fraud events with a paired block bootstrap
@@ -39,6 +45,9 @@ Usage::
     fraud-detection evasion-augmentation --parts 4 --test-parts 8 --test-steps 4
     fraud-detection evasion-augmentation --parts 4 --steps 2 \
         --grid-parts 1 2 4 8 --grid-steps 1 2 4
+    fraud-detection evasion-augmentation --parts 4 --steps 2 \
+        --random-parts 2 4 8 --random-steps 1 2 4 \
+        --grid-parts 1 2 4 8 --grid-steps 1 2 4
 """
 
 from __future__ import annotations
@@ -63,6 +72,7 @@ from fraud_detection.evaluation.augmentation import (
     augment_training_fold,
     copy_row_weights,
     evasion_copies,
+    random_evasion_copies,
 )
 from fraud_detection.evaluation.evasion import (
     PerturbedLog,
@@ -84,6 +94,7 @@ logger = logging.getLogger(__name__)
 
 REFERENCE = "reference"
 MODELS: tuple[str, ...] = (REFERENCE, "augmented", "augmented_weighted")
+RANDOM_MODELS: tuple[str, ...] = ("augmented_random", "augmented_random_weighted")
 
 
 @dataclass(frozen=True)
@@ -98,6 +109,11 @@ class AugmentationSettings:
         The same for the fraudulent test transfers of the evasion log.
     cap
         Largest amount of a part, for both edits, or ``None``.
+    random_parts, random_steps
+        Sets from which the parts and steps of each training transfer are
+        drawn for the models of :data:`RANDOM_MODELS`. Those models are
+        fitted only when ``random_parts`` is not empty; an empty
+        ``random_steps`` then means ``(steps,)``.
     """
 
     parts: int = 4
@@ -105,6 +121,8 @@ class AugmentationSettings:
     test_parts: int = 4
     test_steps: int = 1
     cap: float | None = None
+    random_parts: tuple[int, ...] = ()
+    random_steps: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -115,16 +133,19 @@ class AugmentationOutput:
     ----------
     table
         One row per test log (``clean``, ``evasion``) and model of
-        :data:`MODELS`.
+        :data:`MODELS`, followed by :data:`RANDOM_MODELS` when fitted.
     thresholds
         Validation threshold of each model.
     copies
-        Number of rows added to the training fold.
+        Number of rows added to the training fold by the fixed edit.
+    random_copies
+        The same for the drawn edits, 0 when they are not used.
     """
 
     table: pd.DataFrame
     thresholds: dict[str, float]
     copies: int
+    random_copies: int = 0
 
 
 def _test_rows(
@@ -195,6 +216,7 @@ class _FittedModels:
     bounds: StepBoundaries
     models: dict[str, tuple[FraudModel, float]]
     copies: int
+    random_copies: int
     events: pd.Series
     event_steps: pd.Series
 
@@ -233,11 +255,36 @@ def _fit_models(
         "augmented": fit_on_split(augmented, config, features),
         "augmented_weighted": fit_on_split(augmented, config, features, weights),
     }
+    n_random = 0
+    if settings.random_parts:
+        drawn = random_evasion_copies(
+            df,
+            split,
+            build,
+            settings.random_parts,
+            settings.random_steps or (settings.steps,),
+            config.seed,
+            settings.cap,
+            target,
+            time_column,
+        )
+        mixed = augment_training_fold(split, drawn, time_column)
+        mixed_weights = copy_row_weights(split, drawn)
+        unweighted, weighted = RANDOM_MODELS
+        models[unweighted] = fit_on_split(mixed, config, features)
+        models[weighted] = fit_on_split(mixed, config, features, mixed_weights)
+        n_random = len(drawn)
     events = fraud_events(df, target, time_column)
     fraud = events != NO_EVENT
     event_steps = df.loc[fraud, time_column].groupby(events[fraud]).min()
     return _FittedModels(
-        table, split.boundaries, models, len(copies), events, event_steps
+        table,
+        split.boundaries,
+        models,
+        len(copies),
+        n_random,
+        events,
+        event_steps,
     )
 
 
@@ -283,7 +330,7 @@ def _score_log(
 
 
 def _thresholds(fitted: _FittedModels) -> dict[str, float]:
-    return {name: fitted.models[name][1] for name in MODELS}
+    return {name: threshold for name, (_, threshold) in fitted.models.items()}
 
 
 def augmentation_from_config(
@@ -323,7 +370,9 @@ def augmentation_from_config(
         rows.update({(key, name): row for name, row in per_model.items()})
     result = pd.DataFrame.from_dict(rows, orient="index")
     result.index.names = ["test_log", "model"]
-    return AugmentationOutput(result, _thresholds(fitted), fitted.copies)
+    return AugmentationOutput(
+        result, _thresholds(fitted), fitted.copies, fitted.random_copies
+    )
 
 
 def generalisation_grid(
@@ -367,7 +416,9 @@ def generalisation_grid(
             rows.update({(m, s, name): row for name, row in per_model.items()})
     result = pd.DataFrame.from_dict(rows, orient="index")
     result.index.names = ["test_parts", "test_steps", "model"]
-    return AugmentationOutput(result, _thresholds(fitted), fitted.copies)
+    return AugmentationOutput(
+        result, _thresholds(fitted), fitted.copies, fitted.random_copies
+    )
 
 
 def save_augmentation(
@@ -402,9 +453,12 @@ def save_augmentation(
         "threshold_strategy": config.evaluation.threshold_strategy,
         "thresholds": output.thresholds,
         "training_copies": output.copies,
+        "random_training_copies": output.random_copies,
         "bootstrap_resamples": config.evaluation.bootstrap_resamples,
         "confidence_level": config.evaluation.confidence_level,
     }
+    for key in ("random_parts", "random_steps"):
+        run["settings"][key] = list(run["settings"][key])
     if grid is not None:
         for key in ("test_parts", "test_steps"):
             run["settings"].pop(key)
@@ -459,6 +513,24 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="Largest amount of a part, for both edits.",
     )
     parser.add_argument(
+        "--random-parts",
+        type=int,
+        nargs="+",
+        default=(),
+        metavar="M",
+        help="Also fit on copies whose parts are drawn per training transfer"
+        " from these values.",
+    )
+    parser.add_argument(
+        "--random-steps",
+        type=int,
+        nargs="+",
+        default=(),
+        metavar="S",
+        help="Values from which the steps of the drawn copies are taken"
+        " (default: --steps).",
+    )
+    parser.add_argument(
         "--grid-parts",
         type=int,
         nargs="+",
@@ -497,6 +569,8 @@ def _settings(args: argparse.Namespace) -> AugmentationSettings:
         test_parts=args.parts if args.test_parts is None else args.test_parts,
         test_steps=args.steps if args.test_steps is None else args.test_steps,
         cap=args.cap,
+        random_parts=tuple(args.random_parts),
+        random_steps=tuple(args.random_steps),
     )
 
 

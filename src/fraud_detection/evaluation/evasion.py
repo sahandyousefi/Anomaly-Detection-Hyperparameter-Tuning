@@ -100,8 +100,26 @@ def unchanged(df: pd.DataFrame) -> PerturbedLog:
     return PerturbedLog(df.reset_index(drop=True), df.index.copy())
 
 
-def _part_counts(amounts: np.ndarray, n_parts: int, cap: float | None) -> np.ndarray:
-    counts = np.full(len(amounts), n_parts, dtype="int64")
+def _per_label(value: int | pd.Series, labels: pd.Index, name: str) -> np.ndarray:
+    """Value of a per-row setting for each label, from a scalar or a Series."""
+    if not isinstance(value, pd.Series):
+        if value < 1:
+            raise ValueError(f"{name} must be at least 1.")
+        return np.full(len(labels), value, dtype="int64")
+    if not value.index.is_unique:
+        raise ValueError(f"The index of {name} must be unique.")
+    if len(value) and value.min() < 1:
+        raise ValueError(f"{name} must be at least 1.")
+    missing = labels.difference(value.index)
+    if len(missing):
+        raise ValueError(f"{name} has no value for {len(missing)} selected rows.")
+    return value.reindex(labels).to_numpy(dtype="int64")
+
+
+def _part_counts(
+    amounts: np.ndarray, n_parts: np.ndarray, cap: float | None
+) -> np.ndarray:
+    counts = n_parts.astype("int64", copy=True)
     if cap is not None:
         needed = np.ceil(amounts / cap).astype("int64")
         counts = np.maximum(counts, needed)
@@ -111,7 +129,7 @@ def _part_counts(amounts: np.ndarray, n_parts: int, cap: float | None) -> np.nda
 def split_transfers(
     df: pd.DataFrame,
     rows: pd.Index | Sequence[Any],
-    n_parts: int,
+    n_parts: int | pd.Series,
     cap: float | None = None,
 ) -> PerturbedLog:
     """Replace each selected transfer by several smaller transfers.
@@ -123,7 +141,8 @@ def split_transfers(
     rows
         Index labels of the transfers to split.
     n_parts
-        Minimum number of parts per transfer, at least 1.
+        Minimum number of parts per transfer, at least 1: one value for all
+        transfers, or a Series indexed by the labels of ``rows``.
     cap
         Largest amount of a part. When given, a transfer is split into as
         many parts as needed to respect it, and at least ``n_parts``.
@@ -134,17 +153,16 @@ def split_transfers(
         Log with the parts in place of each selected transfer. Unselected
         rows are unchanged.
     """
-    if n_parts < 1:
-        raise ValueError("n_parts must be at least 1.")
     if cap is not None and not cap > 0:
         raise ValueError("cap must be positive.")
     selected = df.index.isin(pd.Index(rows))
     if (df.loc[selected, "type"].astype(str) != TRANSFER).any():
         raise ValueError("Only TRANSFER rows can be split.")
+    minimum = _per_label(n_parts, df.index[selected], "n_parts")
 
     amounts = df["amount"].to_numpy(dtype="float64")
     counts = np.ones(len(df), dtype="int64")
-    counts[selected] = _part_counts(amounts[selected], n_parts, cap)
+    counts[selected] = _part_counts(amounts[selected], minimum, cap)
     take = np.repeat(np.arange(len(df)), counts)
     log = df.iloc[take].reset_index(drop=True)
     source = df.index[take]
@@ -173,7 +191,7 @@ def split_transfers(
 
 def spread_parts(
     perturbed: PerturbedLog,
-    n_steps: int,
+    n_steps: int | pd.Series,
     first_step: int | None = None,
     time_column: str = "step",
 ) -> PerturbedLog:
@@ -186,7 +204,9 @@ def spread_parts(
         are the parts of one transfer and are contiguous.
     n_steps
         Number of consecutive steps the parts occupy, at least 1; capped at
-        the number of parts of each transfer.
+        the number of parts of each transfer. One value for all transfers,
+        or a Series indexed by source label with a value for every split
+        transfer.
     first_step
         Earliest step a part may take; defaults to the first step of the
         log. Parts that would precede it are placed on it.
@@ -199,14 +219,15 @@ def spread_parts(
         Log re-sorted by step (stable), with only the step of the parts
         changed. The last part of every transfer keeps the original step.
     """
-    if n_steps < 1:
-        raise ValueError("n_steps must be at least 1.")
     log = perturbed.log
     source = pd.Series(np.arange(len(log)), index=perturbed.source)
     groups = source.groupby(level=0, sort=False)
     part = groups.cumcount().to_numpy()
     k = groups.transform("size").to_numpy()
-    spread = np.minimum(n_steps, k)
+    per_row = np.ones(len(log), dtype="int64")
+    split = k > 1
+    per_row[split] = _per_label(n_steps, perturbed.source[split], "n_steps")
+    spread = np.minimum(per_row, k)
     steps = log[time_column].to_numpy().copy()
     limit = int(steps.min()) if first_step is None else first_step
     offset = spread - 1 - (part * spread) // k

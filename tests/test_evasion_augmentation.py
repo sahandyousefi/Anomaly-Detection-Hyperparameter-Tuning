@@ -11,6 +11,7 @@ from fraud_detection.config import load_config
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evasion_augmentation import (
     MODELS,
+    RANDOM_MODELS,
     AugmentationSettings,
     augmentation_from_config,
     generalisation_grid,
@@ -123,6 +124,23 @@ def test_grid_rejects_empty_or_invalid_edits(log, config):
         generalisation_grid(log, config, settings, (0, 2), (1,))
 
 
+def test_random_edits_add_two_models(log, config, output):
+    settings = AugmentationSettings(
+        parts=3, steps=2, test_parts=3, test_steps=2, random_parts=(2, 3, 4)
+    )
+    mixed = augmentation_from_config(log, config, settings)
+    models = (*MODELS, *RANDOM_MODELS)
+    assert list(mixed.table.index) == [
+        (log_name, model) for log_name in ("clean", "evasion") for model in models
+    ]
+    assert set(mixed.thresholds) == set(models)
+    assert mixed.random_copies > 0 and output.random_copies == 0
+    fixed = mixed.table.drop(index=list(RANDOM_MODELS), level="model")
+    pd.testing.assert_frame_equal(fixed, output.table)
+    random_rows = mixed.table.xs("augmented_random", level="model")
+    assert random_rows["recall_difference"].notna().all()
+
+
 def test_cli_writes_outputs(tmp_path: Path) -> None:
     raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
     raw["model"]["params"] = PARAMS
@@ -141,6 +159,8 @@ def test_cli_writes_outputs(tmp_path: Path) -> None:
         "test_parts": 8,
         "test_steps": 2,
         "cap": None,
+        "random_parts": [],
+        "random_steps": [],
     }
     assert run["training_copies"] > 0
     table = pd.read_csv(out / "evasion_augmentation.csv", index_col=[0, 1])
@@ -159,11 +179,19 @@ def test_cli_writes_the_grid(tmp_path: Path) -> None:
     out = tmp_path / "evasion"
     args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
     options = ["--parts", "4", "--steps", "2", "--grid-parts", "1", "4", "8"]
+    options += ["--random-parts", "2", "8"]
     assert cli.main(["evasion-augmentation", *options, *args]) == 0
     run = json.loads((out / "evasion_augmentation_grid_run.json").read_text())
     assert run["grid"] == {"test_parts": [1, 4, 8], "test_steps": [2]}
-    assert run["settings"] == {"parts": 4, "steps": 2, "cap": None}
+    assert run["settings"] == {
+        "parts": 4,
+        "steps": 2,
+        "cap": None,
+        "random_parts": [2, 8],
+        "random_steps": [],
+    }
+    assert run["random_training_copies"] > 0
     table = pd.read_csv(out / "evasion_augmentation_grid.csv", index_col=[0, 1, 2])
     assert list(table.index.names) == ["test_parts", "test_steps", "model"]
-    assert len(table) == 3 * len(MODELS)
+    assert len(table) == 3 * (len(MODELS) + len(RANDOM_MODELS))
     assert not (out / "evasion_augmentation.csv").exists()
