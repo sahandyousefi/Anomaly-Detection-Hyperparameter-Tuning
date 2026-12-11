@@ -274,7 +274,7 @@ The tests use the synthetic generator and hand-built fixtures, never the real fi
 - The balance residuals partly encode how the simulator records balances. Results should be read together with the ablation that removes them.
 - The test period covers a few days and a limited number of frauds. Test metrics should be read with the block bootstrap intervals of `fraud_detection.evaluation.uncertainty`, which resample whole steps.
 - Labels are assumed known for the whole training period; real fraud labels arrive with delay.
-- Evasion is simulated by editing fraudulent rows with three fixed strategies; PaySim fraud itself does not adapt to the detector.
+- Evasion is simulated by editing fraudulent rows with three fixed strategies and one combination of two of them; PaySim fraud itself does not adapt to the detector, and augmented training is evaluated only on split-and-spread edits.
 - The default cost of a missed fraud does not depend on the amount. The amount-weighted alternative assumes that missed funds are not recovered and uses an assumed review cost.
 - The review-capacity policy treats each hourly step as a separate review period with a fixed budget; the first-in, first-out queue carries alerts over at a constant budget per step, whereas real capacity varies by shift.
 - Point-in-time features require each account's earlier transactions at scoring time.
