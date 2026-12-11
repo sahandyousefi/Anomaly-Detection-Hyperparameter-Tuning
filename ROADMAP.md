@@ -150,6 +150,16 @@ The evasion stress tests count a fraud event as detected when any of its rows is
 Phase 14 trains on one evasion edit and tests on the same edit, which is the most favourable case, and leaves open whether a gain comes from the new pattern or from the extra positive weight of the copies. The stress tests apply one strategy at a time, although an adversary can combine them, and the account ranking is reported without a sampling interval. This phase separates the two effects of augmentation, measures how far it generalises to edits it was not trained on, combines strategies, and adds intervals at the account level.
 
 
+## Phase 16: Best-response evasion and robustness reporting
+
+Every stress test so far applies one edit to all fraud events and reports the share still detected, which describes a fraudster who uses a fixed strategy. A fraudster who can probe the detector chooses, for each theft, the cheapest edit that avoids an alert, so the relevant quantity is the share of events that no edit in a budget can hide. The augmentation grid is also limited to splitting and spreading, the balance-residual ablation recommended in the model card has to be run by hand, and the evasion tables are not part of the run report. This phase adds a per-event best response, extends augmentation to delayed cash-outs, generalises the feature ablation, and brings the robustness results into the report.
+
+- [ ] Best-response evasion: for each test fraud event, the cheapest edit $(m, s, d)$ in a given budget under which none of its rows is flagged at the fixed threshold, ordered by the number of parts and then by the delay; report event recall under the best response and the distribution of the cheapest edit, computed from logs in which all events take the same edit
+- [ ] Delayed cash-out copies in augmentation: a training delay $d$ (fixed or drawn per transfer) applied to the copies, and the generalisation grid extended to test edits $(m', s', d')$
+- [ ] Feature-group ablation for the stress tests: repeat a strategy with the balance residuals, the network features, or the window aggregates disabled, one refit per setting, in one table; `--window-steps` becomes a special case
+- [ ] `fraud-detection report --evasion DIR`: add the stress-test, best-response, augmentation, and grid tables found in an evasion directory to the run report, with their run settings
+- [ ] `docs/methodology.md` and model card sections on the best response, delayed-cash-out augmentation, and the feature-group ablation, with their assumptions
+
 ## Requires the PaySim file
 
 These items need the real dataset, which is not available in CI. They are run locally and are not part of the ordered phases.
