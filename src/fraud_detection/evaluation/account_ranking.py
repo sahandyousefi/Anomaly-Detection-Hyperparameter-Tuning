@@ -38,11 +38,30 @@ when the fold holds :math:`M` mules (equal to the recall at that cut-off).
 Both depend on the share of mules among the candidates, which is reported.
 Mule labels are derived from the fold labels, so the evaluation is offline
 only; a deployed ranking would see only confirmed frauds.
+
+Sampling uncertainty of the account-level PR-AUC is estimated with a block
+bootstrap over accounts (:func:`account_ranking_intervals`). Each account is
+assigned to the step :math:`\tau_a` of the first transfer it receives in the
+fold, and the steps are resampled with replacement as in
+:mod:`fraud_detection.evaluation.uncertainty`, every account of step
+:math:`b` taking the multiplicity :math:`m_b`. Accounts first funded in the
+same hour stay together, which keeps the dependence of a burst of mule
+activity within one block. The aggregations are compared with the maximum by
+the paired difference
+
+.. math::
+
+    \Delta_g = \mathrm{AP}(S^{g}) - \mathrm{AP}(S^{\max}),
+
+whose replicates use the same multiplicities for both rankings. The account
+scores are held fixed, so the intervals describe the sampling of accounts in
+the test period and not the variation of the fitted model.
 """
 
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -50,6 +69,13 @@ from numpy.typing import ArrayLike
 
 from fraud_detection.evaluation.events import TRANSFER
 from fraud_detection.evaluation.metrics import pr_auc
+from fraud_detection.evaluation.uncertainty import (
+    _interval,
+    _SortedScores,
+    _weighted_ap,
+    block_codes,
+    resample_multiplicities,
+)
 
 AGGREGATIONS: tuple[str, ...] = ("max", "mean", "noisy_or")
 
@@ -151,12 +177,31 @@ def r_precision(labels: ArrayLike, scores: ArrayLike) -> float:
     return float(y[top].mean())
 
 
+def _ranking_inputs(
+    fold: pd.DataFrame,
+    scores: ArrayLike,
+    target: str,
+    include_outgoing: bool,
+) -> tuple[pd.Series, dict[str, np.ndarray]] | None:
+    labels = mule_labels(fold, target)
+    n_mules = int(labels.sum())
+    if n_mules == 0 or n_mules == len(labels):
+        return None
+    ranked = {
+        aggregation: account_scores(
+            fold, scores, labels.index, aggregation, include_outgoing
+        ).to_numpy()
+        for aggregation in AGGREGATIONS
+    }
+    return labels, ranked
+
+
 def account_ranking_report(
     fold: pd.DataFrame,
     scores: ArrayLike,
     target: str = "isFraud",
     include_outgoing: bool = False,
-) -> dict[str, object] | None:
+) -> dict[str, Any] | None:
     """Account-level PR-AUC and R-precision of each aggregation.
 
     Parameters
@@ -177,30 +222,137 @@ def account_ranking_report(
         a dict with ``pr_auc`` and ``r_precision``. ``None`` when the
         candidates hold no mule or no legitimate account.
     """
-    labels = mule_labels(fold, target)
-    n_mules = int(labels.sum())
-    if n_mules == 0 or n_mules == len(labels):
+    inputs = _ranking_inputs(fold, scores, target, include_outgoing)
+    if inputs is None:
         return None
-    report: dict[str, object] = {
+    labels, ranked = inputs
+    y = labels.to_numpy()
+    n_mules = int(y.sum())
+    report: dict[str, Any] = {
         "accounts": len(labels),
         "mule_accounts": n_mules,
         "mule_share": n_mules / len(labels),
     }
-    for aggregation in AGGREGATIONS:
-        ranked = account_scores(
-            fold, scores, labels.index, aggregation, include_outgoing
-        )
+    for aggregation, account_score in ranked.items():
         report[aggregation] = {
-            "pr_auc": pr_auc(labels.to_numpy(), ranked.to_numpy()),
-            "r_precision": r_precision(labels.to_numpy(), ranked.to_numpy()),
+            "pr_auc": pr_auc(y, account_score),
+            "r_precision": r_precision(y, account_score),
         }
     return report
 
 
+def first_transfer_steps(
+    fold: pd.DataFrame, accounts: pd.Index, time_column: str = "step"
+) -> pd.Series:
+    """Step of the first transfer each account receives in the fold.
+
+    Accounts that receive no transfer get NaN.
+    """
+    transfers = fold[fold["type"].astype(str) == TRANSFER]
+    steps = transfers[time_column].groupby(transfers["nameDest"]).min()
+    return steps.reindex(accounts).rename("first_transfer_step")
+
+
+def account_ranking_intervals(
+    fold: pd.DataFrame,
+    scores: ArrayLike,
+    n_resamples: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 0,
+    target: str = "isFraud",
+    include_outgoing: bool = False,
+    time_column: str = "step",
+) -> pd.DataFrame | None:
+    """Block bootstrap of the account-level PR-AUC of each aggregation.
+
+    Parameters
+    ----------
+    fold
+        Transactions in PaySim layout, typically the test fold.
+    scores
+        Transaction scores aligned with ``fold``.
+    n_resamples
+        Number of bootstrap replicates.
+    confidence
+        Coverage of the percentile intervals, in (0, 1).
+    seed
+        Seed of the resampling generator.
+    target
+        Binary label column.
+    include_outgoing
+        Also pool the rows each account originates.
+    time_column
+        Step column; accounts are resampled by the step of their first
+        received transfer.
+
+    Returns
+    -------
+    pandas.DataFrame or None
+        One row per aggregation with ``pr_auc``, its ``lower`` and ``upper``
+        bounds, ``std_error``, and ``n_valid``, and for every aggregation but
+        ``max`` the paired ``difference`` from ``max`` with its bounds
+        (``difference_lower``, ``difference_upper``) and the share of
+        replicates in which it is not positive (``share_not_positive``).
+        ``None`` when the candidates hold no mule or no legitimate account.
+    """
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be in (0, 1).")
+    inputs = _ranking_inputs(fold, scores, target, include_outgoing)
+    if inputs is None:
+        return None
+    labels, ranked = inputs
+    y = labels.to_numpy()
+    blocks = first_transfer_steps(fold, labels.index, time_column)
+    codes, n_blocks = block_codes(blocks.to_numpy())
+    multiplicities = resample_multiplicities(
+        n_blocks, n_resamples, np.random.default_rng(seed)
+    ).astype("float64")
+    ones = np.ones(len(y))
+    observed: dict[str, float] = {}
+    replicates: dict[str, np.ndarray] = {}
+    for aggregation, account_score in ranked.items():
+        sorted_scores = _SortedScores.build(y, account_score)
+        sorted_codes = codes[sorted_scores.order]
+        observed[aggregation] = _weighted_ap(sorted_scores, ones)
+        replicates[aggregation] = np.array(
+            [_weighted_ap(sorted_scores, m[sorted_codes]) for m in multiplicities]
+        )
+    rows: dict[str, dict[str, float]] = {}
+    for aggregation in AGGREGATIONS:
+        interval = _interval(observed[aggregation], replicates[aggregation], confidence)
+        row = {
+            "pr_auc": interval.estimate,
+            "lower": interval.lower,
+            "upper": interval.upper,
+            "std_error": interval.std_error,
+            "n_valid": interval.n_valid,
+        }
+        if aggregation != "max":
+            delta = replicates[aggregation] - replicates["max"]
+            difference = _interval(
+                observed[aggregation] - observed["max"], delta, confidence
+            )
+            valid = delta[np.isfinite(delta)]
+            row |= {
+                "difference": difference.estimate,
+                "difference_lower": difference.lower,
+                "difference_upper": difference.upper,
+                "share_not_positive": (
+                    float(np.mean(valid <= 0)) if len(valid) else math.nan
+                ),
+            }
+        rows[aggregation] = row
+    table = pd.DataFrame.from_dict(rows, orient="index")
+    table.index.name = "aggregation"
+    return table
+
+
 __all__ = [
     "AGGREGATIONS",
+    "account_ranking_intervals",
     "account_ranking_report",
     "account_scores",
+    "first_transfer_steps",
     "mule_labels",
     "r_precision",
 ]

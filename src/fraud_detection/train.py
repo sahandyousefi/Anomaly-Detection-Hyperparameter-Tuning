@@ -33,8 +33,10 @@ rows in ``metrics.json`` (``audit``, when ``evaluation.audit_sample_size`` is
 set), detection per fraud event (a transfer and its cash-out) with the share
 of the stolen amount caught in ``metrics.json`` (``event_level``), the
 account-level PR-AUC of receiving accounts ranked by their aggregated
-transaction scores in ``metrics.json`` (``account_ranking``),
-``figures/`` with the test
+transaction scores in ``metrics.json`` (``account_ranking``, with block
+bootstrap intervals over the step of each account's first received transfer
+and the paired difference of each aggregation from the maximum when
+``evaluation.bootstrap_resamples`` is positive), ``figures/`` with the test
 precision-recall curve at the chosen threshold and the test reliability
 diagram, and ``artifact/``, a
 self-contained scoring artifact with a versioned feature schema (see
@@ -74,7 +76,10 @@ from fraud_detection.data.resample import ModelingFolds, prepare_modeling_folds
 from fraud_detection.data.split import TimeSplit, split_summary, time_split
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.data.versioning import data_fingerprint
-from fraud_detection.evaluation.account_ranking import account_ranking_report
+from fraud_detection.evaluation.account_ranking import (
+    account_ranking_intervals,
+    account_ranking_report,
+)
 from fraud_detection.evaluation.audit_sampling import audit_report
 from fraud_detection.evaluation.calibration import (
     calibration_report,
@@ -504,10 +509,46 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         cost_curve=cost_summary,
         audit=_audit(folds.y_test, test_scores, choice.threshold, config),
         event_level=_event_level(split.test, test_scores, choice.threshold, config),
-        account_ranking=account_ranking_report(
-            split.test, test_scores, config.data.target
-        ),
+        account_ranking=_account_ranking(split.test, test_scores, config),
     )
+
+
+_RANKING_INTERVAL_KEYS = {
+    "lower": "pr_auc_lower",
+    "upper": "pr_auc_upper",
+    "difference": "difference_from_max",
+    "difference_lower": "difference_lower",
+    "difference_upper": "difference_upper",
+    "share_not_positive": "share_not_positive",
+}
+
+
+def _account_ranking(
+    fold: pd.DataFrame, scores: np.ndarray, config: Config
+) -> dict[str, Any] | None:
+    target = config.data.target
+    report = account_ranking_report(fold, scores, target)
+    evaluation = config.evaluation
+    if report is None or evaluation.bootstrap_resamples == 0:
+        return report
+    intervals = account_ranking_intervals(
+        fold,
+        scores,
+        evaluation.bootstrap_resamples,
+        evaluation.confidence_level,
+        config.seed,
+        target,
+        time_column=config.data.time_column,
+    )
+    for aggregation, row in intervals.iterrows():
+        report[aggregation].update(
+            {
+                key: float(row[column])
+                for column, key in _RANKING_INTERVAL_KEYS.items()
+                if column in row and pd.notna(row[column])
+            }
+        )
+    return report
 
 
 def _json_safe(value: Any) -> Any:

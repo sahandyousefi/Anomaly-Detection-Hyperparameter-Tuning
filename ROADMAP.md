@@ -149,7 +149,6 @@ The evasion stress tests count a fraud event as detected when any of its rows is
 
 Phase 14 trains on one evasion edit and tests on the same edit, which is the most favourable case, and leaves open whether a gain comes from the new pattern or from the extra positive weight of the copies. The stress tests apply one strategy at a time, although an adversary can combine them, and the account ranking is reported without a sampling interval. This phase separates the two effects of augmentation, measures how far it generalises to edits it was not trained on, combines strategies, and adds intervals at the account level.
 
-- [ ] Block bootstrap intervals for the account ranking: resample the steps of each account's first received transfer, with the paired difference in account-level PR-AUC of each aggregation from `max`
 - [ ] `docs/methodology.md` and model card sections on copy weighting, the generalisation grid, combined evasion, and the account-level intervals, with their assumptions
 
 ## Requires the PaySim file
@@ -277,3 +276,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-11: Generalisation grid: augmentation with one training edit $(m, s)$ evaluated on a grid of test edits $(m', s')$, with the event recall difference and its paired interval per cell
 - [x] 2026-12-11: Randomised training edits: draw $m$ and $s$ per training transfer from given sets, and evaluate on the same grid as the fixed edits
 - [x] 2026-12-11: Combined evasion: spread splitting together with a delayed cash-out, scored at the fixed threshold, with event recall per $(m, s, d)$
+- [x] 2026-12-11: Block bootstrap intervals for the account ranking: resample the steps of each account's first received transfer, with the paired difference in account-level PR-AUC of each aggregation from `max`

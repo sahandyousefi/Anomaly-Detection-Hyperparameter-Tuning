@@ -59,6 +59,7 @@ def test_report_covers_training_outputs(outputs: Path) -> None:
         "## Cost curves",
     ):
         assert heading in report
+    assert "| Aggregation | PR-AUC | Interval | R-precision |" in report
     assert "## Label delay" not in report
     assert "## Rolling-origin backtest" not in report
 

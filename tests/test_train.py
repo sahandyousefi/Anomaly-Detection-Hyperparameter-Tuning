@@ -94,7 +94,11 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
     assert 0 < ranking["mule_accounts"] < ranking["accounts"]
     for aggregation in ("max", "mean", "noisy_or"):
         # No ranking does worse than the worst order, which sits near the share
-        assert 0 < ranking[aggregation]["pr_auc"] <= 1
+        values = ranking[aggregation]
+        assert 0 < values["pr_auc"] <= 1
+        assert values["pr_auc_lower"] <= values["pr_auc"] <= values["pr_auc_upper"]
+    assert "difference_from_max" not in ranking["max"]
+    assert ranking["mean"]["difference_lower"] <= ranking["mean"]["difference_upper"]
 
 
 def test_audit_of_a_small_sample(config_path: Path, tmp_path: Path) -> None:

@@ -285,15 +285,36 @@ def event_section(event_level: dict[str, Any]) -> str:
     return note + "\n".join(lines) + "\n"
 
 
+def _ranking_interval(values: dict[str, Any], lower: str, upper: str) -> str:
+    if lower not in values or upper not in values:
+        return ""
+    return f"[{_format_value(values[lower])}, {_format_value(values[upper])}]"
+
+
 def account_ranking_section(ranking: dict[str, Any]) -> str:
     """Account-level PR-AUC and R-precision of each score aggregation."""
-    lines = ["| Aggregation | PR-AUC | R-precision |", "|---|---|---|"]
-    lines += [
-        f"| {name} | {_format_value(ranking[name]['pr_auc'])} "
-        f"| {_format_value(ranking[name]['r_precision'])} |"
-        for name in AGGREGATIONS
-        if name in ranking
-    ]
+    names = [name for name in AGGREGATIONS if name in ranking]
+    with_intervals = any("pr_auc_lower" in ranking[name] for name in names)
+    if with_intervals:
+        lines = [
+            "| Aggregation | PR-AUC | Interval | R-precision "
+            "| Difference from max | Interval |",
+            "|---|---|---|---|---|---|",
+        ]
+    else:
+        lines = ["| Aggregation | PR-AUC | R-precision |", "|---|---|---|"]
+    for name in names:
+        values = ranking[name]
+        cells = [name, _format_value(values["pr_auc"])]
+        if with_intervals:
+            cells.append(_ranking_interval(values, "pr_auc_lower", "pr_auc_upper"))
+        cells.append(_format_value(values["r_precision"]))
+        if with_intervals:
+            cells += [
+                _format_value(values.get("difference_from_max")),
+                _ranking_interval(values, "difference_lower", "difference_upper"),
+            ]
+        lines.append("| " + " | ".join(cells) + " |")
     note = (
         f"{ranking['accounts']} accounts receive a transfer in the test fold, "
         f"of which {ranking['mule_accounts']} receive a fraudulent one (mule "
@@ -302,6 +323,13 @@ def account_ranking_section(ranking: dict[str, Any]) -> str:
         "the test rows it receives. R-precision is the precision "
         "among as many top-ranked accounts as there are mules.\n\n"
     )
+    if with_intervals:
+        note += (
+            "Intervals are percentile intervals of a block bootstrap that "
+            "resamples the steps of each account's first received transfer; "
+            "the difference from `max` is paired, with the same resamples for "
+            "both rankings.\n\n"
+        )
     return note + "\n".join(lines) + "\n"
 
 

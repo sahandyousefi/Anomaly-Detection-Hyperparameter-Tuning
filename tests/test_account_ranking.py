@@ -7,11 +7,14 @@ import pytest
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.account_ranking import (
     AGGREGATIONS,
+    account_ranking_intervals,
     account_ranking_report,
     account_scores,
+    first_transfer_steps,
     mule_labels,
     r_precision,
 )
+from fraud_detection.evaluation.metrics import pr_auc
 
 
 def _row(type_, orig, dest, fraud=0):
@@ -121,3 +124,70 @@ def test_pooling_outgoing_rows_lifts_victims():
     pooled = account_scores(fold, scores, accounts, include_outgoing=True)
     assert receiving["V1"] == pytest.approx(0.2)
     assert pooled["V1"] == pytest.approx(0.9)
+
+
+@pytest.fixture(scope="module")
+def scored_log():
+    df = generate_paysim_like(n_rows=4_000, fraud_rate=0.03, n_steps=40, seed=11)
+    rng = np.random.default_rng(0)
+    noisy = 0.6 * (df["isFraud"].to_numpy() == 1) + 0.5 * rng.random(len(df))
+    return df, np.clip(noisy, 0.0, 1.0)
+
+
+def test_first_transfer_step_of_each_account():
+    fold = pd.DataFrame(
+        [
+            {**_row("TRANSFER", "C1", "A1"), "step": 4},
+            {**_row("TRANSFER", "C2", "A1"), "step": 2},
+            {**_row("CASH_OUT", "C3", "A2"), "step": 1},
+            {**_row("TRANSFER", "C4", "A2"), "step": 7},
+        ]
+    )
+    steps = first_transfer_steps(fold, pd.Index(["A1", "A2", "Z9"]))
+    assert steps.iloc[:2].tolist() == [2, 7]
+    assert math.isnan(steps["Z9"])
+
+
+def test_intervals_bracket_the_report(scored_log):
+    df, scores = scored_log
+    report = account_ranking_report(df, scores)
+    table = account_ranking_intervals(df, scores, n_resamples=300, seed=1)
+    assert list(table.index) == list(AGGREGATIONS)
+    for aggregation in AGGREGATIONS:
+        row = table.loc[aggregation]
+        assert row["pr_auc"] == pytest.approx(report[aggregation]["pr_auc"])
+        assert row["lower"] <= row["pr_auc"] <= row["upper"]
+        assert row["n_valid"] == 300
+    assert table.loc["max", ["difference", "share_not_positive"]].isna().all()
+
+
+def test_difference_is_paired_against_max(scored_log):
+    df, scores = scored_log
+    table = account_ranking_intervals(df, scores, n_resamples=300, seed=1)
+    labels = mule_labels(df)
+    top = account_scores(df, scores, labels.index, "max")
+    for aggregation in ("mean", "noisy_or"):
+        ranked = account_scores(df, scores, labels.index, aggregation)
+        expected = pr_auc(labels, ranked) - pr_auc(labels, top)
+        row = table.loc[aggregation]
+        assert row["difference"] == pytest.approx(expected)
+        assert row["difference_lower"] <= row["difference"] <= row["difference_upper"]
+        assert 0 <= row["share_not_positive"] <= 1
+        # Pairing removes the shared variation, so the difference interval is
+        # narrower than the sum of the two marginal widths
+        paired = row["difference_upper"] - row["difference_lower"]
+        marginal = (row["upper"] - row["lower"]) + (
+            table.loc["max", "upper"] - table.loc["max", "lower"]
+        )
+        assert paired < marginal
+
+
+def test_intervals_are_reproducible_and_validated(scored_log, fold):
+    df, scores = scored_log
+    first = account_ranking_intervals(df, scores, n_resamples=50, seed=4)
+    second = account_ranking_intervals(df, scores, n_resamples=50, seed=4)
+    pd.testing.assert_frame_equal(first, second)
+    with pytest.raises(ValueError, match="confidence"):
+        account_ranking_intervals(df, scores, confidence=1.0)
+    legitimate = fold.assign(isFraud=0, step=1)
+    assert account_ranking_intervals(legitimate, SCORES) is None
