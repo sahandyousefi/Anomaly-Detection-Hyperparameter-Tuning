@@ -154,7 +154,6 @@ Phase 14 trains on one evasion edit and tests on the same edit, which is the mos
 
 Every stress test so far applies one edit to all fraud events and reports the share still detected, which describes a fraudster who uses a fixed strategy. A fraudster who can probe the detector chooses, for each theft, the cheapest edit that avoids an alert, so the relevant quantity is the share of events that no edit in a budget can hide. The augmentation grid is also limited to splitting and spreading, the balance-residual ablation recommended in the model card has to be run by hand, and the evasion tables are not part of the run report. This phase adds a per-event best response, extends augmentation to delayed cash-outs, generalises the feature ablation, and brings the robustness results into the report.
 
-- [ ] `docs/methodology.md` and model card sections on the best response, delayed-cash-out augmentation, and the feature-group ablation, with their assumptions
 
 ## Requires the PaySim file
 
@@ -288,3 +287,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-12: Delayed cash-out copies in augmentation, part 2: the generalisation grid extended to test edits $(m', s', d')$
 - [x] 2026-12-12: Feature-group ablation for the stress tests: repeat a strategy with the balance residuals, the network features, or the window aggregates disabled, one refit per setting, in one table; `--window-steps` becomes a special case
 - [x] 2026-12-12: `fraud-detection report --evasion DIR`: add the stress-test, best-response, augmentation, and grid tables found in an evasion directory to the run report, with their run settings
+- [x] 2026-12-12: `docs/methodology.md` and model card sections on the best response, delayed-cash-out augmentation, and the feature-group ablation, with their assumptions
