@@ -218,3 +218,63 @@ def test_cli_report_writes_file(outputs: Path, tmp_path: Path) -> None:
     )
     assert code == 0
     assert target.read_text().startswith("# Training run report\n")
+
+
+@pytest.fixture(scope="module")
+def evasion_dir(config_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    out = tmp_path_factory.mktemp("evasion")
+    common = ["--config", str(config_path), "--synthetic-rows", "12000"]
+    common += ["--output", str(out)]
+    assert cli.main(["evasion", "--parts", "1", "2", *common]) == 0
+    response = ["--strategy", "best-response", "--parts", "2", "--steps", "1"]
+    assert cli.main(["evasion", *response, "--delays", "1", *common]) == 0
+    assert cli.main(["evasion", "--parts", "2", "--ablate", "balance", *common]) == 0
+    # The paired bootstrap of the augmentation needs test events on several steps
+    augmentation = ["--parts", "2", "--grid-parts", "1", "2", "--output", str(out)]
+    augmentation += ["--config", str(config_path), "--synthetic-rows", "30000"]
+    assert cli.main(["evasion-augmentation", *augmentation]) == 0
+    return out
+
+
+def test_evasion_section(outputs: Path, evasion_dir: Path) -> None:
+    report = build_report(outputs / "model", evasion_dir=evasion_dir)
+    section = report.split("## Robustness to evasion\n", 1)[1]
+    headings = [
+        "### Amount splitting\n",
+        "### Amount splitting: feature-group ablation\n",
+        "### Best response\n",
+        "### Generalisation grid of the augmentation\n",
+    ]
+    positions = [section.index(heading) for heading in headings]
+    assert positions == sorted(positions)
+    assert "### Evasion-augmented training" not in section
+    assert "Run on synthetic data." in section
+    assert "Settings: parts = 1, 2; cap = none." in section
+    assert "| parts | events | alerts | event_recall |" in section
+    assert "| features | parts | events |" in section
+    assert "| test_parts | test_steps | test_delay | model |" in section
+    run = json.loads((evasion_dir / "evasion_best_response_run.json").read_text())
+    summary = run["best_response"]
+    assert (
+        f"({summary['detected_events']} of {summary['events']} events detected"
+        in section
+    )
+    assert "| Cheapest edit (m, s, d) | Events |" in section
+    for edit, count in summary["cheapest_edit"].items():
+        assert f"| {edit.replace(',', ', ')} | {count} |" in section
+    # Row-level columns stay in the CSV files
+    assert "max_fraud_transfer" not in section
+
+
+def test_evasion_section_skipped_without_outputs(outputs: Path, tmp_path: Path) -> None:
+    report = build_report(outputs / "model", evasion_dir=tmp_path)
+    assert "## Robustness to evasion" not in report
+
+
+def test_cli_report_with_evasion(
+    outputs: Path, evasion_dir: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "run.md"
+    args = ["report", "--run", str(outputs / "model"), "--output", str(target)]
+    assert cli.main([*args, "--evasion", str(evasion_dir)]) == 0
+    assert "### Best response" in target.read_text()

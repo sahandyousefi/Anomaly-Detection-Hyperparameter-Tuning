@@ -192,7 +192,7 @@ fraud-detection evasion-augmentation --parts 4 --steps 2 --random-parts 2 4 8 \
 fraud-detection compare-runs --champion artifacts/model --challenger artifacts/model_tuned
 fraud-detection report --run artifacts/model --backtest artifacts/backtest \
     --label-delay artifacts/label_delay \
-    --retraining artifacts/retraining        # writes artifacts/model/report.md
+    --retraining artifacts/retraining --evasion artifacts/evasion  # writes artifacts/model/report.md
 fraud-detection score --artifact artifacts/model/artifact \
     --input data/raw/PS_20174392719_1491204439457_log.csv --start-step 650
 fraud-detection drift --help

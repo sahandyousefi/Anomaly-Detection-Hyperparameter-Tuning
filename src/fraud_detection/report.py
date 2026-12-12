@@ -7,9 +7,10 @@ policy when configured, the label-free estimate of the test fraud rate, the
 recall estimated from an audit of unflagged test rows when configured,
 detection per fraud event, block bootstrap intervals, test metrics by segment,
 validation-to-test drift, and links to the test-fold figures. Tables from
-``fraud-detection backtest``, ``fraud-detection label-delay``, and
-``fraud-detection retraining`` are appended when their output directories are
-given.
+``fraud-detection backtest``, ``fraud-detection label-delay``,
+``fraud-detection retraining``, and the evasion commands (``fraud-detection
+evasion`` and ``fraud-detection evasion-augmentation``) are appended when
+their output directories are given.
 
 The report only restates numbers already on disk. A run on synthetic data is
 labelled as such at the top of the document.
@@ -19,6 +20,7 @@ Usage::
     fraud-detection report --run artifacts/model
     fraud-detection report --run artifacts/model --backtest artifacts/backtest
     fraud-detection report --run artifacts/model --retraining artifacts/retraining
+    fraud-detection report --run artifacts/model --evasion artifacts/evasion
     fraud-detection report --run artifacts/model --output reports/run_report.md
 """
 
@@ -128,6 +130,46 @@ COST_CURVE_ROWS: dict[str, str] = {
     "envelope_area": "Area under the envelope",
     "pc_better_than_trivial": "Share of PC(+) where it beats both trivial rules",
 }
+
+EVASION_STRATEGIES: dict[str, str] = {
+    "amount_splitting": "Amount splitting",
+    "delayed_cash_out": "Delayed cash-out",
+    "spread_splitting": "Spread splitting",
+    "spread_and_delay": "Spread splitting with a delayed cash-out",
+    "best_response": "Best response",
+}
+EVASION_ABLATIONS: dict[str, str] = {
+    "feature": "feature-group ablation",
+    "window": "window ablation",
+}
+EVASION_AUGMENTATION: dict[str, str] = {
+    "evasion_augmentation": "Evasion-augmented training",
+    "evasion_augmentation_grid": "Generalisation grid of the augmentation",
+}
+# Columns of the evasion tables that identify a row rather than measure it
+EVASION_INDEX = (
+    "features",
+    "window_steps",
+    "parts",
+    "steps",
+    "delay",
+    "test_log",
+    "test_parts",
+    "test_steps",
+    "test_delay",
+    "model",
+)
+STRESS_COLUMNS = (
+    "events",
+    "alerts",
+    "event_recall",
+    "transfer_recall",
+    "cash_out_recall",
+    "pr_auc",
+    "cheapest_for",
+    "n_features",
+    "threshold",
+)
 
 SYNTHETIC_NOTICE = (
     "> These numbers come from the synthetic generator. They test the pipeline"
@@ -456,12 +498,120 @@ def retraining_section(retraining_dir: Path) -> str | None:
     return intro + markdown_table(summary)
 
 
+def _evasion_table(path: Path, columns: Sequence[str] | None = None) -> pd.DataFrame:
+    table = pd.read_csv(path)
+    index = [c for c in table.columns if c in EVASION_INDEX]
+    table = table.set_index(index) if index else table
+    if columns is not None:
+        table = table[[c for c in columns if c in table.columns]]
+    return table
+
+
+def _format_setting(value: Any) -> str:
+    if value is None:
+        return "none"
+    if isinstance(value, list):
+        return ", ".join(map(str, value))
+    return _format_value(value)
+
+
+def _evasion_run_line(run_path: Path) -> str:
+    if not run_path.is_file():
+        return ""
+    run = json.loads(run_path.read_text())
+    settings = run.get("settings", {})
+    if "grid" in run:
+        settings = {**settings, **run["grid"]}
+    parts = [f"Model `{run.get('model', 'unknown')}`, seed {run.get('seed')}"]
+    if "threshold" in run:
+        parts.append(
+            f"threshold {_format_value(run['threshold'])}"
+            f" ({run.get('threshold_strategy', 'unknown')})"
+        )
+    if "thresholds" in run:
+        thresholds = ", ".join(
+            f"{name} {_format_value(value)}"
+            for name, value in run["thresholds"].items()
+        )
+        parts.append(f"thresholds: {thresholds}")
+    if "training_copies" in run:
+        parts.append(f"{run['training_copies']} training copies")
+    line = "; ".join(parts) + "."
+    if settings:
+        listed = "; ".join(f"{k} = {_format_setting(v)}" for k, v in settings.items())
+        line += f" Settings: {listed}."
+    if run.get("synthetic_data"):
+        line = "Run on synthetic data. " + line
+    return line + "\n\n"
+
+
+def _best_response_summary(run_path: Path) -> str:
+    if not run_path.is_file():
+        return ""
+    summary = json.loads(run_path.read_text()).get("best_response")
+    if not summary:
+        return ""
+    recall = _format_value(summary["event_recall"])
+    lines = [
+        f"Event recall under the best response: {recall}"
+        f" ({summary['detected_events']} of {summary['events']} events detected"
+        " under every edit of the budget).\n",
+        "| Cheapest edit (m, s, d) | Events |",
+        "|---|---|",
+    ]
+    lines += [
+        f"| {edit.replace(',', ', ')} | {count} |"
+        for edit, count in summary.get("cheapest_edit", {}).items()
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _evasion_part(title: str, stem: Path, columns: Sequence[str] | None) -> str | None:
+    csv = stem.with_name(stem.name + ".csv")
+    if not csv.is_file():
+        return None
+    run_path = stem.with_name(stem.name + "_run.json")
+    body = f"### {title}\n\n" + _evasion_run_line(run_path)
+    body += markdown_table(_evasion_table(csv, columns))
+    if stem.name == "evasion_best_response":
+        summary = _best_response_summary(run_path)
+        if summary:
+            body += "\n" + summary
+    return body
+
+
+def evasion_section(evasion_dir: Path) -> str | None:
+    """Stress-test, best-response, ablation, and augmentation tables, if present.
+
+    Each table is preceded by the settings recorded in its run file. The
+    stress-test tables keep the event-level columns; the augmentation tables
+    are shown in full.
+    """
+    parts: list[str] = []
+    for key, title in EVASION_STRATEGIES.items():
+        stem = evasion_dir / f"evasion_{key}"
+        part = _evasion_part(title, stem, STRESS_COLUMNS)
+        if part is not None:
+            parts.append(part)
+        for kind, label in EVASION_ABLATIONS.items():
+            ablation = stem.with_name(f"{stem.name}_{kind}_ablation")
+            part = _evasion_part(f"{title}: {label}", ablation, STRESS_COLUMNS)
+            if part is not None:
+                parts.append(part)
+    for name, title in EVASION_AUGMENTATION.items():
+        part = _evasion_part(title, evasion_dir / name, None)
+        if part is not None:
+            parts.append(part)
+    return "\n".join(parts) if parts else None
+
+
 def build_report(
     run_dir: Path,
     backtest_dir: Path | None = None,
     label_delay_dir: Path | None = None,
     link_base: Path | None = None,
     retraining_dir: Path | None = None,
+    evasion_dir: Path | None = None,
 ) -> str:
     """Assemble the Markdown report of a training run.
 
@@ -478,6 +628,9 @@ def build_report(
         relative. Defaults to ``run_dir``.
     retraining_dir
         Output directory of the retraining command, skipped like the others.
+    evasion_dir
+        Output directory shared by the evasion and evasion-augmentation
+        commands, skipped like the others.
 
     Returns
     -------
@@ -563,6 +716,7 @@ def build_report(
         ("Rolling-origin backtest", backtest_dir, backtest_section),
         ("Label delay", label_delay_dir, label_delay_section),
         ("Retraining policies", retraining_dir, retraining_section),
+        ("Robustness to evasion", evasion_dir, evasion_section),
     )
     for title, directory, render in optional:
         if directory is None:
@@ -602,6 +756,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="Output directory of `fraud-detection retraining`.",
     )
     parser.add_argument(
+        "--evasion",
+        type=Path,
+        default=None,
+        help="Output directory of `fraud-detection evasion` and"
+        " `fraud-detection evasion-augmentation`.",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -618,6 +779,7 @@ def run_from_args(args: argparse.Namespace) -> int:
         args.label_delay,
         output.parent,
         retraining_dir=args.retraining,
+        evasion_dir=args.evasion,
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(report)

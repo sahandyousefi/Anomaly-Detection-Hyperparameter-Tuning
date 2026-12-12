@@ -148,7 +148,8 @@ report:  ## Markdown report of the training run in ARTIFACTS/model
 	$(CLI) report --run $(ARTIFACTS)/model \
 		$$(test -d $(ARTIFACTS)/backtest && echo --backtest $(ARTIFACTS)/backtest) \
 		$$(test -d $(ARTIFACTS)/label_delay && echo --label-delay $(ARTIFACTS)/label_delay) \
-		$$(test -d $(ARTIFACTS)/retraining && echo --retraining $(ARTIFACTS)/retraining)
+		$$(test -d $(ARTIFACTS)/retraining && echo --retraining $(ARTIFACTS)/retraining) \
+		$$(test -d $(ARTIFACTS)/evasion && echo --evasion $(ARTIFACTS)/evasion)
 
 score:  ## Score SCORE_INPUT offline with MODEL_ARTIFACT (START_STEP, END_STEP, REASONS)
 	@test -f $(MODEL_ARTIFACT)/manifest.json || { echo "Run make train first"; exit 1; }
