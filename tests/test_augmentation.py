@@ -11,11 +11,15 @@ from fraud_detection.evaluation.augmentation import (
     COPY_PARTS,
     augment_training_fold,
     copy_row_weights,
+    draw_delays,
     draw_edits,
     evasion_copies,
     random_evasion_copies,
 )
-from fraud_detection.evaluation.evasion import fraud_transfers_between
+from fraud_detection.evaluation.evasion import (
+    cash_out_delays,
+    fraud_transfers_between,
+)
 from fraud_detection.features.build import build_features
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -165,4 +169,74 @@ def test_one_drawn_choice_equals_the_fixed_edit(setup):
     df, split, build = setup
     drawn = random_evasion_copies(df, split, build, (3,), (2,), seed=0)
     fixed = evasion_copies(df, split, build, n_parts=3, n_steps=2)
+    pd.testing.assert_frame_equal(drawn, fixed)
+
+
+def _moved_cash_outs(df, split, delays):
+    per_cash_out = cash_out_delays(df, delays)
+    steps = df.loc[per_cash_out.index, "step"]
+    return int(((per_cash_out > 0) & (steps < split.boundaries.train_end)).sum())
+
+
+def test_delayed_copies_add_the_moved_cash_outs(setup):
+    df, split, build = setup
+    transfers = _train_transfers(df, split)
+    copies = evasion_copies(df, split, build, n_parts=2, delay=3)
+    cash_outs = copies[copies["type"] == "CASH_OUT"]
+    parts = copies[copies["type"] == "TRANSFER"]
+    assert len(parts) == 2 * len(transfers)
+    expected = _moved_cash_outs(df, split, pd.Series(3, index=transfers))
+    assert 0 < len(cash_outs) == expected
+    assert (cash_outs[COPY_PARTS] == 1).all()
+    assert (cash_outs["isFraud"] == 1).all()
+    # A delayed cash-out sees the inflow of its event
+    assert (cash_outs["orig_prior_transfer_inflows"] > 0).all()
+    bounds = split.boundaries
+    assert copies["step"].between(bounds.train_start, bounds.train_end).all()
+    weights = copy_row_weights(split, copies).drop(split.train.index)
+    assert weights.sum() == pytest.approx(len(transfers) + len(cash_outs))
+
+
+def test_delay_alone_copies_only_cash_outs(setup):
+    df, split, build = setup
+    copies = evasion_copies(df, split, build, n_parts=1, delay=2)
+    assert len(copies) > 0
+    assert (copies["type"] == "CASH_OUT").all()
+    with pytest.raises(ValueError, match="non-negative"):
+        evasion_copies(df, split, build, n_parts=2, delay=-1)
+
+
+def test_drawn_delays_come_from_the_given_set(setup):
+    df, split, _ = setup
+    transfers = _train_transfers(df, split)
+    delays = draw_delays(transfers, (0, 2, 5), seed=4)
+    assert delays.index.equals(transfers)
+    assert set(delays.unique()) <= {0, 2, 5}
+    # Drawing delays leaves the parts and steps of the same seed unchanged
+    parts, steps = draw_edits(transfers, (2, 4), (1, 3), seed=4)
+    again = draw_edits(transfers, (2, 4), (1, 3), seed=4)
+    assert parts.equals(again[0]) and steps.equals(again[1])
+    with pytest.raises(ValueError, match="must not be empty"):
+        draw_delays(transfers, (), seed=0)
+    with pytest.raises(ValueError, match="non-negative"):
+        draw_delays(transfers, (-1, 2), seed=0)
+
+
+def test_random_copies_follow_the_drawn_delays(setup):
+    df, split, build = setup
+    transfers = _train_transfers(df, split)
+    copies = random_evasion_copies(
+        df, split, build, (2,), (1,), seed=3, delay_choices=(0, 4)
+    )
+    delays = draw_delays(transfers, (0, 4), seed=3)
+    cash_outs = copies[copies["type"] == "CASH_OUT"]
+    assert len(cash_outs) == _moved_cash_outs(df, split, delays)
+
+
+def test_one_drawn_delay_equals_the_fixed_delay(setup):
+    df, split, build = setup
+    drawn = random_evasion_copies(
+        df, split, build, (3,), (2,), seed=0, delay_choices=(2,)
+    )
+    fixed = evasion_copies(df, split, build, n_parts=3, n_steps=2, delay=2)
     pd.testing.assert_frame_equal(drawn, fixed)

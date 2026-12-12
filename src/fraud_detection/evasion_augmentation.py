@@ -17,6 +17,13 @@ fold: the clean log, and the log in which every fraudulent test transfer is
 split and spread with the test settings
 (:mod:`fraud_detection.evaluation.evasion`).
 
+With ``--delay``, the cash-out paired with each training transfer is also
+moved :math:`d` steps later in the edited log, and the moved cash-outs join
+the copies; with ``--random-delays``, the delay of the drawn copies is drawn
+per transfer as well. ``--test-delay`` applies the same edit to the cash-outs
+of the evasion test log, which then matches the ``spread-and-delay`` stress
+test.
+
 For each version, the event recall of each augmented model is compared with
 the reference over the same fraud events with a paired block bootstrap
 (:func:`~fraud_detection.evaluation.uncertainty.paired_recall_difference`),
@@ -43,6 +50,9 @@ Usage::
 
     fraud-detection evasion-augmentation --parts 4 --steps 2
     fraud-detection evasion-augmentation --parts 4 --test-parts 8 --test-steps 4
+    fraud-detection evasion-augmentation --parts 4 --steps 2 --delay 6
+    fraud-detection evasion-augmentation --parts 4 --steps 2 \
+        --random-parts 2 4 8 --random-delays 0 1 6 --test-delay 6
     fraud-detection evasion-augmentation --parts 4 --steps 2 \
         --grid-parts 1 2 4 8 --grid-steps 1 2 4
     fraud-detection evasion-augmentation --parts 4 --steps 2 \
@@ -77,8 +87,7 @@ from fraud_detection.evaluation.augmentation import (
 from fraud_detection.evaluation.evasion import (
     PerturbedLog,
     fraud_transfers_in,
-    split_transfers,
-    spread_parts,
+    spread_and_delay,
 )
 from fraud_detection.evaluation.events import NO_EVENT, detected_events, fraud_events
 from fraud_detection.evaluation.metrics import pr_auc
@@ -105,15 +114,19 @@ class AugmentationSettings:
     ----------
     parts, steps
         Minimum parts per training transfer and steps they occupy.
-    test_parts, test_steps
-        The same for the fraudulent test transfers of the evasion log.
+    delay
+        Steps by which the cash-out paired with each training transfer is
+        moved; 0 leaves the cash-outs in place.
+    test_parts, test_steps, test_delay
+        The same for the fraud events of the evasion test log.
     cap
         Largest amount of a part, for both edits, or ``None``.
-    random_parts, random_steps
-        Sets from which the parts and steps of each training transfer are
-        drawn for the models of :data:`RANDOM_MODELS`. Those models are
-        fitted only when ``random_parts`` is not empty; an empty
-        ``random_steps`` then means ``(steps,)``.
+    random_parts, random_steps, random_delays
+        Sets from which the parts, steps, and cash-out delay of each training
+        transfer are drawn for the models of :data:`RANDOM_MODELS`. Those
+        models are fitted only when ``random_parts`` is not empty; an empty
+        ``random_steps`` then means ``(steps,)`` and an empty
+        ``random_delays`` means ``(delay,)``.
     """
 
     parts: int = 4
@@ -123,6 +136,9 @@ class AugmentationSettings:
     cap: float | None = None
     random_parts: tuple[int, ...] = ()
     random_steps: tuple[int, ...] = ()
+    delay: int = 0
+    test_delay: int = 0
+    random_delays: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -247,6 +263,7 @@ def _fit_models(
         settings.cap,
         target,
         time_column,
+        delay=settings.delay,
     )
     augmented = augment_training_fold(split, copies, time_column)
     weights = copy_row_weights(split, copies)
@@ -267,6 +284,7 @@ def _fit_models(
             settings.cap,
             target,
             time_column,
+            delay_choices=settings.random_delays or (settings.delay,),
         )
         mixed = augment_training_fold(split, drawn, time_column)
         mixed_weights = copy_row_weights(split, drawn)
@@ -295,13 +313,21 @@ def _evasion_log(
     steps: int,
     cap: float | None,
     config: Config,
+    delay: int = 0,
 ) -> PerturbedLog:
     time_column = config.data.time_column
-    transfers = fraud_transfers_in(df, fitted.bounds, config.data.target, time_column)
-    return spread_parts(
-        split_transfers(df, transfers, parts, cap),
+    target = config.data.target
+    transfers = fraud_transfers_in(df, fitted.bounds, target, time_column)
+    return spread_and_delay(
+        df,
+        transfers,
+        parts,
         steps,
+        delay,
+        cap,
         fitted.bounds.test_start,
+        fitted.bounds.test_end,
+        target,
         time_column,
     )
 
@@ -362,7 +388,13 @@ def augmentation_from_config(
     settings = settings or AugmentationSettings()
     fitted = _fit_models(df, config, settings)
     evasion = _evasion_log(
-        df, fitted, settings.test_parts, settings.test_steps, settings.cap, config
+        df,
+        fitted,
+        settings.test_parts,
+        settings.test_steps,
+        settings.cap,
+        config,
+        settings.test_delay,
     )
     rows = {}
     for key, perturbed in (("clean", None), ("evasion", evasion)):
@@ -457,10 +489,10 @@ def save_augmentation(
         "bootstrap_resamples": config.evaluation.bootstrap_resamples,
         "confidence_level": config.evaluation.confidence_level,
     }
-    for key in ("random_parts", "random_steps"):
+    for key in ("random_parts", "random_steps", "random_delays"):
         run["settings"][key] = list(run["settings"][key])
     if grid is not None:
-        for key in ("test_parts", "test_steps"):
+        for key in ("test_parts", "test_steps", "test_delay"):
             run["settings"].pop(key)
         run["grid"] = grid
     paths["run"].write_text(json.dumps(run, indent=2) + "\n")
@@ -495,6 +527,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="Consecutive steps the training parts occupy (default: %(default)s).",
     )
     parser.add_argument(
+        "--delay",
+        type=int,
+        default=defaults.delay,
+        help="Steps by which the cash-out of each training fraud transfer is"
+        " moved in the copies (default: %(default)s).",
+    )
+    parser.add_argument(
         "--test-parts",
         type=int,
         default=None,
@@ -505,6 +544,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=None,
         help="Consecutive steps the test parts occupy (default: --steps).",
+    )
+    parser.add_argument(
+        "--test-delay",
+        type=int,
+        default=None,
+        help="Cash-out delay of the evasion test log (default: --delay).",
     )
     parser.add_argument(
         "--cap",
@@ -529,6 +574,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="S",
         help="Values from which the steps of the drawn copies are taken"
         " (default: --steps).",
+    )
+    parser.add_argument(
+        "--random-delays",
+        type=int,
+        nargs="+",
+        default=(),
+        metavar="D",
+        help="Values from which the cash-out delay of the drawn copies is taken"
+        " (default: --delay).",
     )
     parser.add_argument(
         "--grid-parts",
@@ -571,6 +625,9 @@ def _settings(args: argparse.Namespace) -> AugmentationSettings:
         cap=args.cap,
         random_parts=tuple(args.random_parts),
         random_steps=tuple(args.random_steps),
+        delay=args.delay,
+        test_delay=args.delay if args.test_delay is None else args.test_delay,
+        random_delays=tuple(args.random_delays),
     )
 
 

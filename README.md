@@ -182,6 +182,8 @@ fraud-detection evasion --strategy spread-and-delay --parts 4 8 --steps 1 4 --de
 fraud-detection evasion --strategy best-response --parts 2 4 8 --steps 1 2 4 --delays 0 1 6 \
     --output artifacts/evasion
 fraud-detection evasion-augmentation --parts 4 --steps 2 --output artifacts/evasion
+fraud-detection evasion-augmentation --parts 4 --steps 2 --delay 6 --random-parts 2 4 8 \
+    --random-delays 0 1 6 --output artifacts/evasion
 fraud-detection evasion-augmentation --parts 4 --steps 2 --random-parts 2 4 8 \
     --random-steps 1 2 4 --grid-parts 1 2 4 8 --grid-steps 1 2 4 --output artifacts/evasion
 fraud-detection compare-runs --champion artifacts/model --challenger artifacts/model_tuned

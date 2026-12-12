@@ -141,6 +141,25 @@ def test_random_edits_add_two_models(log, config, output):
     assert random_rows["recall_difference"].notna().all()
 
 
+def test_delayed_copies_add_cash_outs_and_edit_the_test_log(log, config, output):
+    settings = AugmentationSettings(
+        parts=3, steps=2, test_parts=3, test_steps=2, delay=2, test_delay=2
+    )
+    delayed = augmentation_from_config(log, config, settings)
+    assert delayed.copies > output.copies
+    assert delayed.table.index.equals(output.table.index)
+    clean = delayed.table.xs("clean", level="test_log")
+    reference = output.table.xs("clean", level="test_log")
+    # The reference model and the clean log do not depend on the copies
+    assert clean.loc["reference", "event_recall"] == pytest.approx(
+        reference.loc["reference", "event_recall"]
+    )
+    mixed = augmentation_from_config(
+        log, config, replace(settings, random_parts=(2, 3), random_delays=(0, 2))
+    )
+    assert mixed.random_copies > 0
+
+
 def test_cli_writes_outputs(tmp_path: Path) -> None:
     raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
     raw["model"]["params"] = PARAMS
@@ -161,6 +180,9 @@ def test_cli_writes_outputs(tmp_path: Path) -> None:
         "cap": None,
         "random_parts": [],
         "random_steps": [],
+        "delay": 0,
+        "test_delay": 0,
+        "random_delays": [],
     }
     assert run["training_copies"] > 0
     table = pd.read_csv(out / "evasion_augmentation.csv", index_col=[0, 1])
@@ -189,6 +211,8 @@ def test_cli_writes_the_grid(tmp_path: Path) -> None:
         "cap": None,
         "random_parts": [2, 8],
         "random_steps": [],
+        "delay": 0,
+        "random_delays": [],
     }
     assert run["random_training_copies"] > 0
     table = pd.read_csv(out / "evasion_augmentation_grid.csv", index_col=[0, 1, 2])

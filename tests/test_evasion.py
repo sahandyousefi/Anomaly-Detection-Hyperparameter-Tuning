@@ -14,6 +14,7 @@ from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.evasion import (
     best_response,
     best_response_summary,
+    cash_out_delays,
     delay_cash_outs,
     evaluate_with_detections,
     fraud_transfers_in,
@@ -593,3 +594,21 @@ def test_cli_best_response(tmp_path: Path) -> None:
     assert events["parts"].isna().sum() == summary["detected_events"]
     table = pd.read_csv(out / "evasion_best_response.csv", index_col=[0, 1, 2])
     assert "cheapest_for" in table.columns
+
+
+def test_cash_out_delays_follow_their_transfers(log):
+    transfers = log.index[(log["isFraud"] == 1) & (log["type"] == "TRANSFER")][:6]
+    delays = pd.Series(np.arange(6), index=transfers)
+    per_cash_out = cash_out_delays(log, delays)
+    events = fraud_events(log)
+    assert per_cash_out.index.equals(paired_cash_outs(log, transfers))
+    for cash_out, delay in per_cash_out.items():
+        transfer = transfers[events[transfers] == events[cash_out]]
+        assert delays[transfer].item() == delay
+    moved = delay_cash_outs(log, per_cash_out.index, per_cash_out)
+    steps = moved.log.set_axis(moved.source)["step"]
+    end = int(log["step"].max())
+    expected = np.minimum(log.loc[per_cash_out.index, "step"] + per_cash_out, end)
+    assert steps.loc[per_cash_out.index].equals(expected.astype(steps.dtype))
+    with pytest.raises(ValueError, match="at least 0"):
+        delay_cash_outs(log, per_cash_out.index, per_cash_out - 10)

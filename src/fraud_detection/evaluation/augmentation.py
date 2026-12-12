@@ -26,10 +26,21 @@ cash-outs of the edited log are not added. Weighting each part by
 one row, which separates the effect of the new pattern from that of the
 extra positive weight.
 
+With a delay :math:`d \ge 1`, the cash-out paired with each transfer is first
+moved :math:`d` steps later, no further than the last step of the training
+fold, as in :func:`~fraud_detection.evaluation.evasion.spread_and_delay`, and
+the moved cash-outs are added to the training fold as well, since their
+features now see the inflow of their event. A cash-out that does not move
+(it already sits on the last training step) is not added. Each moved
+cash-out is one row and keeps weight 1 under :func:`copy_row_weights`. With
+:math:`d \ge 1` a single part (:math:`m = 1`) is allowed, and the copies are
+the delayed cash-outs alone.
+
 With :func:`random_evasion_copies`, the edit is drawn per transfer:
 :math:`m` and :math:`s` are sampled independently and uniformly from given
-sets, so the copies cover several edits at the same total number of
-transfers. A model trained on one fixed edit can learn that edit alone; a
+sets, and the delay :math:`d` from a third set when one is given
+(:func:`draw_delays`), so the copies cover several edits at the same total
+number of transfers. A model trained on one fixed edit can learn that edit alone; a
 mixture of edits is a simple form of the domain randomisation of Tobin et
 al. (2017), applied to the fraud edit instead of the simulator.
 
@@ -55,9 +66,10 @@ import pandas as pd
 
 from fraud_detection.data.split import TimeSplit
 from fraud_detection.evaluation.evasion import (
+    cash_out_delays,
     fraud_transfers_between,
-    split_transfers,
-    spread_parts,
+    paired_cash_outs,
+    spread_and_delay,
 )
 
 COPY_PARTS = "copy_parts"
@@ -82,17 +94,33 @@ def _copies(
     transfers: pd.Index,
     n_parts: int | pd.Series,
     n_steps: int | pd.Series,
+    delay: int | pd.Series,
     cap: float | None,
+    target: str,
     time_column: str,
 ) -> pd.DataFrame:
-    edited = spread_parts(
-        split_transfers(df, transfers, n_parts, cap),
+    bounds = split.boundaries
+    if isinstance(delay, pd.Series):
+        delay = cash_out_delays(df, delay, target, time_column)
+    edited = spread_and_delay(
+        df,
+        transfers,
+        n_parts,
         n_steps,
-        split.boundaries.train_start,
+        delay,
+        cap,
+        bounds.train_start,
+        bounds.train_end,
+        target,
         time_column,
     )
     parts = edited.source.value_counts().reindex(edited.source).to_numpy()
-    keep = edited.source.isin(transfers) & (parts > 1)
+    cash_outs = paired_cash_outs(df, transfers, target, time_column)
+    original_steps = df[time_column].reindex(edited.source).to_numpy()
+    moved = edited.log[time_column].to_numpy() != original_steps
+    keep = (edited.source.isin(transfers) & (parts > 1)) | (
+        edited.source.isin(cash_outs) & moved
+    )
     table = build(edited.log).assign(**{COPY_PARTS: parts})
     return table.loc[keep].reset_index(drop=True)
 
@@ -106,6 +134,7 @@ def evasion_copies(
     cap: float | None = None,
     target: str = "isFraud",
     time_column: str = "step",
+    delay: int = 0,
 ) -> pd.DataFrame:
     """Feature rows of the split copies of the training-fold fraud transfers.
 
@@ -120,7 +149,8 @@ def evasion_copies(
         Feature construction applied to the edited log, the same as for
         ``split``.
     n_parts
-        Minimum number of parts per transfer, at least 2.
+        Minimum number of parts per transfer, at least 2, or at least 1 when
+        ``delay`` is positive.
     n_steps
         Number of consecutive steps the parts occupy, at least 1.
     cap
@@ -129,19 +159,28 @@ def evasion_copies(
         Binary label column.
     time_column
         Step column.
+    delay
+        Steps by which the paired cash-outs are moved, at least 0.
 
     Returns
     -------
     pandas.DataFrame
-        One row per part, with the columns of ``build``, the number of parts
-        of its transfer in :data:`COPY_PARTS`, and a fresh ``RangeIndex``.
-        Transfers that are not split (one part) contribute nothing, since
-        their copy would equal the original row.
+        One row per part and per moved cash-out, with the columns of
+        ``build``, the number of parts of its transfer in :data:`COPY_PARTS`
+        (1 for a cash-out), and a fresh ``RangeIndex``. Transfers that are
+        not split (one part) and cash-outs that do not move contribute
+        nothing, since their copy would equal the original row.
     """
-    if n_parts < 2:
-        raise ValueError("n_parts must be at least 2 for the copies to differ.")
+    if delay < 0:
+        raise ValueError("delay must be non-negative.")
+    if n_parts < 2 and delay == 0:
+        raise ValueError(
+            "n_parts must be at least 2, or delay positive, for the copies to differ."
+        )
     transfers = _training_transfers(df, split, target, time_column)
-    return _copies(df, split, build, transfers, n_parts, n_steps, cap, time_column)
+    return _copies(
+        df, split, build, transfers, n_parts, n_steps, delay, cap, target, time_column
+    )
 
 
 def draw_edits(
@@ -181,6 +220,37 @@ def draw_edits(
     return pd.Series(parts, index=transfers), pd.Series(steps, index=transfers)
 
 
+def draw_delays(
+    transfers: pd.Index, delay_choices: Sequence[int], seed: int
+) -> pd.Series:
+    """Draw the cash-out delay of each transfer uniformly from a given set.
+
+    The draw uses a stream of its own, so adding delays leaves the parts and
+    steps of :func:`draw_edits` with the same seed unchanged.
+
+    Parameters
+    ----------
+    transfers
+        Index labels of the transfers to edit.
+    delay_choices
+        Candidate delays in steps, each at least 0.
+    seed
+        Seed of the generator.
+
+    Returns
+    -------
+    pandas.Series
+        Delay indexed by ``transfers``.
+    """
+    if not delay_choices:
+        raise ValueError("delay_choices must not be empty.")
+    if min(delay_choices) < 0:
+        raise ValueError("Every choice of delay must be non-negative.")
+    rng = np.random.default_rng([seed, 1])
+    delays = rng.choice(np.asarray(delay_choices, dtype="int64"), len(transfers))
+    return pd.Series(delays, index=transfers)
+
+
 def random_evasion_copies(
     df: pd.DataFrame,
     split: TimeSplit,
@@ -191,6 +261,7 @@ def random_evasion_copies(
     cap: float | None = None,
     target: str = "isFraud",
     time_column: str = "step",
+    delay_choices: Sequence[int] = (),
 ) -> pd.DataFrame:
     """Copies of the training-fold fraud transfers with an edit drawn per transfer.
 
@@ -200,15 +271,24 @@ def random_evasion_copies(
         As for :func:`evasion_copies`.
     parts_choices, steps_choices, seed
         As for :func:`draw_edits`.
+    delay_choices
+        Candidate cash-out delays, drawn with :func:`draw_delays`; empty for
+        no delay.
 
     Returns
     -------
     pandas.DataFrame
-        One row per part, in the layout of :func:`evasion_copies`.
+        One row per part and per moved cash-out, in the layout of
+        :func:`evasion_copies`.
     """
     transfers = _training_transfers(df, split, target, time_column)
     parts, steps = draw_edits(transfers, parts_choices, steps_choices, seed)
-    return _copies(df, split, build, transfers, parts, steps, cap, time_column)
+    delays: int | pd.Series = 0
+    if delay_choices:
+        delays = draw_delays(transfers, delay_choices, seed)
+    return _copies(
+        df, split, build, transfers, parts, steps, delays, cap, target, time_column
+    )
 
 
 def _copy_labels(split: TimeSplit, n_copies: int) -> pd.RangeIndex:
@@ -283,6 +363,7 @@ __all__ = [
     "COPY_PARTS",
     "augment_training_fold",
     "copy_row_weights",
+    "draw_delays",
     "draw_edits",
     "evasion_copies",
     "random_evasion_copies",

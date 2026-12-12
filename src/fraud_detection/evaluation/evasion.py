@@ -136,16 +136,19 @@ def unchanged(df: pd.DataFrame) -> PerturbedLog:
     return PerturbedLog(df.reset_index(drop=True), df.index.copy())
 
 
-def _per_label(value: int | pd.Series, labels: pd.Index, name: str) -> np.ndarray:
+def _per_label(
+    value: int | pd.Series, labels: pd.Index, name: str, minimum: int = 1
+) -> np.ndarray:
     """Value of a per-row setting for each label, from a scalar or a Series."""
+    bound = f"{name} must be at least {minimum}."
     if not isinstance(value, pd.Series):
-        if value < 1:
-            raise ValueError(f"{name} must be at least 1.")
+        if value < minimum:
+            raise ValueError(bound)
         return np.full(len(labels), value, dtype="int64")
     if not value.index.is_unique:
         raise ValueError(f"The index of {name} must be unique.")
-    if len(value) and value.min() < 1:
-        raise ValueError(f"{name} must be at least 1.")
+    if len(value) and value.min() < minimum:
+        raise ValueError(bound)
     missing = labels.difference(value.index)
     if len(missing):
         raise ValueError(f"{name} has no value for {len(missing)} selected rows.")
@@ -291,10 +294,46 @@ def paired_cash_outs(
     return df.index[is_cash_out & events.isin(selected).to_numpy()]
 
 
+def cash_out_delays(
+    df: pd.DataFrame,
+    delays: pd.Series,
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> pd.Series:
+    """Carry a delay given per fraudulent transfer over to its paired cash-out.
+
+    Parameters
+    ----------
+    df
+        Transactions in PaySim layout.
+    delays
+        Delay in steps indexed by the labels of fraudulent transfers.
+    target
+        Binary label column.
+    time_column
+        Step column.
+
+    Returns
+    -------
+    pandas.Series
+        Delay indexed by the labels of the cash-outs paired with the given
+        transfers (:func:`paired_cash_outs`); transfers without a cash-out
+        in the same step contribute nothing.
+    """
+    events = fraud_events(df, target, time_column)
+    by_event = pd.Series(delays.to_numpy(), index=events.loc[delays.index].to_numpy())
+    cash_outs = paired_cash_outs(df, delays.index, target, time_column)
+    return pd.Series(
+        by_event.loc[events.loc[cash_outs].to_numpy()].to_numpy(),
+        index=cash_outs,
+        dtype="int64",
+    )
+
+
 def delay_cash_outs(
     df: pd.DataFrame,
     rows: pd.Index | Sequence[Any],
-    delay: int,
+    delay: int | pd.Series,
     last_step: int | None = None,
     time_column: str = "step",
 ) -> PerturbedLog:
@@ -308,7 +347,9 @@ def delay_cash_outs(
         Index labels of the cash-outs to move, typically from
         :func:`paired_cash_outs`.
     delay
-        Number of steps added, at least 0.
+        Number of steps added, at least 0: one value for all rows, or a
+        Series indexed by the labels of ``rows``, such as the output of
+        :func:`cash_out_delays`.
     last_step
         Latest step a moved row may take; defaults to the last step of
         ``df``. Rows that would pass it are placed on it.
@@ -321,16 +362,15 @@ def delay_cash_outs(
         Log re-sorted by step (stable), with only the step of the selected
         rows changed.
     """
-    if delay < 0:
-        raise ValueError("delay must be non-negative.")
     selected = df.index.isin(pd.Index(rows))
     if (df.loc[selected, "type"].astype(str) != CASH_OUT).any():
         raise ValueError("Only CASH_OUT rows can be delayed.")
+    added = _per_label(delay, df.index[selected], "delay", minimum=0)
     steps = df[time_column].to_numpy().copy()
     limit = int(steps.max()) if last_step is None else last_step
     moved = steps[selected]
     # A row already past the limit is left where it is rather than moved back
-    steps[selected] = np.maximum(moved, np.minimum(moved + delay, limit))
+    steps[selected] = np.maximum(moved, np.minimum(moved + added, limit))
     order = np.argsort(steps, kind="stable")
     log = df.iloc[order].reset_index(drop=True)
     log[time_column] = steps[order].astype(df[time_column].dtype)
@@ -340,9 +380,9 @@ def delay_cash_outs(
 def spread_and_delay(
     df: pd.DataFrame,
     transfers: pd.Index | Sequence[Any],
-    n_parts: int,
-    n_steps: int,
-    delay: int,
+    n_parts: int | pd.Series,
+    n_steps: int | pd.Series,
+    delay: int | pd.Series,
     cap: float | None = None,
     first_step: int | None = None,
     last_step: int | None = None,
@@ -363,7 +403,8 @@ def spread_and_delay(
     n_steps, first_step
         As for :func:`spread_parts`.
     delay, last_step
-        As for :func:`delay_cash_outs`.
+        As for :func:`delay_cash_outs`; a Series is indexed by the labels of
+        the paired cash-outs.
     target
         Binary label column.
     time_column
