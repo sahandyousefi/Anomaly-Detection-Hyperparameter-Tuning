@@ -12,7 +12,10 @@ from fraud_detection.config import FeaturesConfig, SplitConfig, load_config
 from fraud_detection.data.split import compute_step_boundaries, time_split
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.evasion import (
+    best_response,
+    best_response_summary,
     delay_cash_outs,
+    evaluate_with_detections,
     fraud_transfers_in,
     paired_cash_outs,
     split_transfers,
@@ -24,6 +27,7 @@ from fraud_detection.evaluation.events import NO_EVENT, event_detection, fraud_e
 from fraud_detection.evasion import (
     evasion_from_config,
     fit_on_split,
+    response_budget,
     window_ablation,
 )
 from fraud_detection.features.build import build_features, feature_columns
@@ -472,3 +476,120 @@ def test_fit_on_split_applies_row_weights(log):
     smote = replace(config, resampling=replace(config.resampling, method="smote"))
     with pytest.raises(ValueError, match="SMOTE"):
         fit_on_split(split, smote, features, weights)
+
+
+def _detections(rows: list[list[bool]], edits: list[tuple[int, int, int]]):
+    return pd.DataFrame(
+        rows,
+        index=pd.Index(range(len(rows)), name="event"),
+        columns=pd.Index(edits, tupleize_cols=False),
+    )
+
+
+def test_best_response_orders_by_parts_then_delay_then_steps():
+    edits = [(1, 1, 0), (4, 1, 0), (2, 1, 6), (2, 4, 0)]
+    detected = _detections(
+        [
+            [True, False, False, False],
+            [True, False, True, True],
+            [True, True, True, True],
+            [False, False, False, False],
+        ],
+        edits,
+    )
+    cheapest = best_response(detected)
+    # (2, 4, 0) is cheaper than (2, 1, 6) because the delay ranks before steps
+    assert cheapest[0] == (2, 4, 0)
+    assert cheapest[1] == (4, 1, 0)
+    assert cheapest[2] is None
+    assert cheapest[3] == (1, 1, 0)
+    summary = best_response_summary(cheapest)
+    assert summary["events"] == 4
+    assert summary["detected_events"] == 1
+    assert summary["event_recall"] == pytest.approx(0.25)
+    assert list(summary["cheapest_edit"]) == [(1, 1, 0), (2, 4, 0), (4, 1, 0)]
+    with pytest.raises(ValueError, match="at least one edit"):
+        best_response(detected.iloc[:, :0])
+
+
+def test_response_budget_adds_the_unedited_setting():
+    assert response_budget((4, 2), (2,), (6, 1)) == ((1, 2, 4), (1, 2), (0, 1, 6))
+
+
+def test_detections_agree_with_event_recall(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    table = build_features(log, config.features)
+    split = time_split(table, config.split)
+    features = feature_columns(config.features)
+    model, threshold = fit_on_split(split, config, features)
+    bounds = split.boundaries
+    transfers = fraud_transfers_in(log, bounds)
+    logs = {
+        (1, 1, 0): unchanged(log),
+        (4, 2, 3): spread_and_delay(
+            log, transfers, 4, 2, 3, None, bounds.test_start, bounds.test_end
+        ),
+    }
+    result, detected = evaluate_with_detections(
+        model,
+        threshold,
+        logs,
+        fraud_events(log),
+        bounds,
+        lambda frame: build_features(frame, config.features),
+        features,
+    )
+    assert list(detected.columns) == list(logs)
+    assert detected.index.name == "event"
+    for edit in logs:
+        row = result.loc[[edit]].iloc[0]
+        assert detected[edit].mean() == pytest.approx(row["event_recall"])
+        assert len(detected) == row["events"]
+
+
+def test_best_response_strategy_bounds_every_fixed_edit(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    output = evasion_from_config(
+        log, config, "best-response", (4,), steps=(2,), delays=(3,)
+    )
+    table = output.table
+    assert table.index.names == ["parts", "steps", "delay"]
+    assert (1, 1, 0) in table.index
+    assert len(table) == 2 * 2 * 2
+    summary = best_response_summary(output.cheapest)
+    assert summary["events"] == table["events"].iloc[0]
+    assert summary["event_recall"] <= table["event_recall"].min() + 1e-12
+    assert table["cheapest_for"].sum() == summary["events"] - summary["detected_events"]
+    reference = evasion_from_config(log, config, "amount-splitting", (1,))
+    assert table.loc[(1, 1, 0), "event_recall"] == pytest.approx(
+        reference.table.loc[1, "event_recall"]
+    )
+
+
+def test_cli_best_response(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    strategy = ["--strategy", "best-response", "--parts", "4", "--steps", "1"]
+    assert cli.main(["evasion", *strategy, "--delays", "2", *args]) == 0
+    run = json.loads((out / "evasion_best_response_run.json").read_text())
+    assert run["settings"] == {
+        "parts": [1, 4],
+        "steps": [1],
+        "delay": [0, 2],
+        "cap": None,
+    }
+    summary = run["best_response"]
+    assert 0 <= summary["event_recall"] <= 1
+    assert set(summary["cheapest_edit"]) <= {"1,1,0", "1,1,2", "4,1,0", "4,1,2"}
+    events = pd.read_csv(out / "evasion_best_response_events.csv", index_col="event")
+    assert list(events.columns) == ["parts", "steps", "delay"]
+    assert len(events) == summary["events"]
+    assert events["parts"].isna().sum() == summary["detected_events"]
+    table = pd.read_csv(out / "evasion_best_response.csv", index_col=[0, 1, 2])
+    assert "cheapest_for" in table.columns

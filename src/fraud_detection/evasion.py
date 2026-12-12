@@ -11,6 +11,14 @@ threshold, and strategy settings, so all strategies can share a directory.
 The ``spread-and-delay`` strategy crosses the parts, steps, and cash-out
 delays, with one row per :math:`(m, s, d)`.
 
+The ``best-response`` strategy scores the same grid, with the unedited
+setting :math:`(1, 1, 0)` always included, and picks for every test fraud
+event the cheapest edit under which none of its rows is flagged
+(:func:`fraud_detection.evaluation.evasion.best_response`). Its table adds the
+number of events for which each edit is the cheapest, the per-event choice is
+written to ``evasion_best_response_events.csv``, and the event recall under
+the best response is stored in the run file.
+
 With ``--window-steps``, the stress test is repeated once per window length
 of the transfer aggregates (:mod:`fraud_detection.features.window`, 0 for
 none), refitting the model and threshold each time, and the results are
@@ -25,6 +33,8 @@ Usage::
     fraud-detection evasion --strategy spread-splitting --parts 4 8 --steps 1 2 4
     fraud-detection evasion --strategy spread-splitting --window-steps 0 6 24
     fraud-detection evasion --strategy spread-and-delay --parts 4 8 --steps 1 4 \
+        --delays 0 1 6
+    fraud-detection evasion --strategy best-response --parts 2 4 8 --steps 1 4 \
         --delays 0 1 6
 """
 
@@ -47,8 +57,10 @@ from fraud_detection.data.split import StepBoundaries, TimeSplit, time_split
 from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.evasion import (
     PerturbedLog,
+    best_response,
+    best_response_summary,
     delay_cash_outs,
-    evaluate_perturbations,
+    evaluate_with_detections,
     fraud_events,
     fraud_transfers_in,
     paired_cash_outs,
@@ -69,12 +81,15 @@ STRATEGIES: dict[str, tuple[str, ...]] = {
     "delayed-cash-out": ("delay",),
     "spread-splitting": ("parts", "steps"),
     "spread-and-delay": ("parts", "steps", "delay"),
+    "best-response": ("parts", "steps", "delay"),
 }
+_GRID_STRATEGIES = ("spread-and-delay", "best-response")
 DEFAULT_VALUES: dict[str, tuple[int, ...]] = {
     "amount-splitting": (1, 2, 4, 8),
     "delayed-cash-out": (0, 1, 6, 24),
     "spread-splitting": (2, 4, 8),
     "spread-and-delay": (4, 8),
+    "best-response": (2, 4, 8),
 }
 DEFAULT_SPREAD_STEPS: tuple[int, ...] = (1, 2, 4)
 DEFAULT_COMBINED_DELAYS: tuple[int, ...] = (0, 1, 6)
@@ -101,7 +116,12 @@ class EvasionOutput:
         edit because the test fold ended: cash-outs placed on the last test
         step for ``delayed-cash-out``, transfers whose parts were compressed
         at the first test step for ``spread-splitting``, and the sum of both
-        for ``spread-and-delay``. Empty for ``amount-splitting``.
+        for ``spread-and-delay`` and ``best-response``. Empty for
+        ``amount-splitting``.
+    cheapest
+        For ``best-response``, the cheapest evading edit of every test fraud
+        event (``None`` when no edit in the budget evades); otherwise
+        ``None``.
     """
 
     strategy: str
@@ -109,6 +129,7 @@ class EvasionOutput:
     threshold: float
     edited_rows: int
     truncated: dict[Setting, int] = field(default_factory=dict)
+    cheapest: pd.Series | None = None
 
 
 def fit_on_split(
@@ -247,6 +268,24 @@ def _combined_logs(
     return logs, truncated
 
 
+def response_budget(
+    parts: tuple[int, ...], steps: tuple[int, ...], delays: tuple[int, ...]
+) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
+    """Sorted grid values of a best response, with the unedited setting added."""
+    return (
+        tuple(sorted({1, *parts})),
+        tuple(sorted({1, *steps})),
+        tuple(sorted({0, *delays})),
+    )
+
+
+def _with_cheapest_counts(table: pd.DataFrame, cheapest: pd.Series) -> pd.DataFrame:
+    counts = best_response_summary(cheapest)["cheapest_edit"]
+    return table.assign(
+        cheapest_for=[counts.get(key, 0) for key in table.index.tolist()]
+    )
+
+
 def evasion_from_config(
     df: pd.DataFrame,
     config: Config,
@@ -278,8 +317,9 @@ def evasion_from_config(
         ``spread-splitting`` and ``spread-and-delay``; crossed with
         ``values``. Defaults to :data:`DEFAULT_SPREAD_STEPS`.
     delays
-        Cash-out delays of ``spread-and-delay``, crossed with ``values`` and
-        ``steps``. Defaults to :data:`DEFAULT_COMBINED_DELAYS`.
+        Cash-out delays of ``spread-and-delay`` and ``best-response``,
+        crossed with ``values`` and ``steps``. Defaults to
+        :data:`DEFAULT_COMBINED_DELAYS`.
 
     Returns
     -------
@@ -291,6 +331,8 @@ def evasion_from_config(
     values = DEFAULT_VALUES[strategy] if values is None else values
     steps = DEFAULT_SPREAD_STEPS if steps is None else steps
     delays = DEFAULT_COMBINED_DELAYS if delays is None else delays
+    if strategy == "best-response":
+        values, steps, delays = response_budget(values, steps, delays)
     seed_everything(config.seed)
     time_column = config.data.time_column
     target = config.data.target
@@ -309,7 +351,7 @@ def evasion_from_config(
         logs, truncated = _spread_logs(
             df, transfers, values, steps, cap, bounds.test_start, time_column
         )
-    elif strategy == "spread-and-delay":
+    elif strategy in _GRID_STRATEGIES:
         edited = transfers.append(paired_cash_outs(df, transfers, target, time_column))
         logs, truncated = _combined_logs(
             df, transfers, values, steps, delays, cap, bounds, config
@@ -322,7 +364,7 @@ def evasion_from_config(
             for d in values
         }
         truncated = {d: int((moved + d > bounds.test_end).sum()) for d in values}
-    result = evaluate_perturbations(
+    result, detected = evaluate_with_detections(
         model,
         threshold,
         logs,
@@ -338,7 +380,11 @@ def evasion_from_config(
         result.index = pd.MultiIndex.from_tuples(result.index, names=names)
     else:
         result.index.name = names[0]
-    return EvasionOutput(strategy, result, threshold, len(edited), truncated)
+    cheapest = None
+    if strategy == "best-response":
+        cheapest = best_response(detected)
+        result = _with_cheapest_counts(result, cheapest)
+    return EvasionOutput(strategy, result, threshold, len(edited), truncated, cheapest)
 
 
 def window_ablation(
@@ -421,11 +467,20 @@ _TRUNCATION_KEYS = {
     "delayed-cash-out": "truncated_delays",
     "spread-splitting": "truncated_spreads",
     "spread-and-delay": "truncated_edits",
+    "best-response": "truncated_edits",
 }
 
 
 def _setting_label(key: Setting) -> str:
     return ",".join(map(str, key)) if isinstance(key, tuple) else str(key)
+
+
+def _cheapest_table(cheapest: pd.Series) -> pd.DataFrame:
+    edits = [edit if edit is not None else (pd.NA,) * 3 for edit in cheapest]
+    table = pd.DataFrame(
+        edits, index=cheapest.index, columns=list(STRATEGIES["best-response"])
+    )
+    return table.astype("Int64")
 
 
 def save_evasion(
@@ -459,6 +514,14 @@ def save_evasion(
     if output.truncated:
         key = _TRUNCATION_KEYS[output.strategy]
         run[key] = {_setting_label(k): v for k, v in output.truncated.items()}
+    if output.cheapest is not None:
+        paths["events"] = output_dir / f"{stem}_events.csv"
+        _cheapest_table(output.cheapest).to_csv(paths["events"])
+        summary = best_response_summary(output.cheapest)
+        summary["cheapest_edit"] = {
+            _setting_label(k): v for k, v in summary["cheapest_edit"].items()
+        }
+        run["best_response"] = summary
     paths["run"].write_text(json.dumps(run, indent=2) + "\n")
     return paths
 
@@ -492,7 +555,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="Minimum parts per fraudulent transfer, for the splitting strategies"
         f" (default: {list(DEFAULT_VALUES['amount-splitting'])}, or"
         f" {list(DEFAULT_VALUES['spread-splitting'])} for spread-splitting and"
-        f" {list(DEFAULT_VALUES['spread-and-delay'])} for spread-and-delay).",
+        f" {list(DEFAULT_VALUES['spread-and-delay'])} for spread-and-delay,"
+        f" {list(DEFAULT_VALUES['best-response'])} for best-response). The"
+        " best response always adds the unedited setting (1, 1, 0).",
     )
     parser.add_argument(
         "--steps",
@@ -500,8 +565,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         nargs="+",
         default=None,
         metavar="S",
-        help="Consecutive steps the parts occupy, for spread-splitting and"
-        f" spread-and-delay (default: {list(DEFAULT_SPREAD_STEPS)}).",
+        help="Consecutive steps the parts occupy, for spread-splitting,"
+        f" spread-and-delay and best-response (default: {list(DEFAULT_SPREAD_STEPS)}).",
     )
     parser.add_argument(
         "--delays",
@@ -510,8 +575,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="D",
         help="Cash-out delays in steps, for delayed-cash-out"
-        f" (default: {list(DEFAULT_VALUES['delayed-cash-out'])}) and"
-        f" spread-and-delay (default: {list(DEFAULT_COMBINED_DELAYS)}).",
+        f" (default: {list(DEFAULT_VALUES['delayed-cash-out'])}),"
+        " spread-and-delay and best-response"
+        f" (default: {list(DEFAULT_COMBINED_DELAYS)}).",
     )
     parser.add_argument(
         "--cap",
@@ -549,12 +615,15 @@ def _settings(args: argparse.Namespace) -> dict[str, Any]:
     given = args.delays if delayed else args.parts
     values = DEFAULT_VALUES[args.strategy] if given is None else tuple(given)
     settings: dict[str, Any] = {STRATEGIES[args.strategy][0]: list(values)}
-    if args.strategy in ("spread-splitting", "spread-and-delay"):
+    if args.strategy in ("spread-splitting", *_GRID_STRATEGIES):
         steps = DEFAULT_SPREAD_STEPS if args.steps is None else tuple(args.steps)
         settings["steps"] = list(steps)
-    if args.strategy == "spread-and-delay":
+    if args.strategy in _GRID_STRATEGIES:
         delays = DEFAULT_COMBINED_DELAYS if args.delays is None else args.delays
         settings["delay"] = list(delays)
+    if args.strategy == "best-response":
+        grid = response_budget(values, tuple(settings["steps"]), tuple(delays))
+        settings.update(zip(STRATEGIES[args.strategy], map(list, grid), strict=True))
     if not delayed:
         settings["cap"] = args.cap
     return settings
@@ -581,7 +650,7 @@ def run_from_args(args: argparse.Namespace) -> int:
     steps = settings.get("steps")
     steps = None if steps is None else tuple(steps)
     delays = None
-    if args.strategy == "spread-and-delay":
+    if args.strategy in _GRID_STRATEGIES:
         delays = tuple(settings["delay"])
     target = args.output or config.paths.artifacts / "evasion"
     synthetic = args.synthetic_rows is not None
@@ -600,6 +669,18 @@ def run_from_args(args: argparse.Namespace) -> int:
         df, config, args.strategy, values, args.cap, steps, delays
     )
     paths = save_evasion(output, config, target, settings, synthetic)
+    if output.cheapest is not None:
+        summary = best_response_summary(output.cheapest)
+        logger.info(
+            "Event recall under the best response at threshold %.4g: %.3f"
+            " (%d of %d events); table in %s",
+            output.threshold,
+            summary["event_recall"],
+            summary["detected_events"],
+            summary["events"],
+            paths["markdown"],
+        )
+        return 0
     recall = output.table["event_recall"]
     logger.info(
         "Event recall at threshold %.4g: %s; table in %s",

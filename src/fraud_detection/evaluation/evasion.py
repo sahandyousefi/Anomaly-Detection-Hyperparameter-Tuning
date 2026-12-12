@@ -52,6 +52,31 @@ Spread splitting with a delayed cash-out
     features that recognise one edit still do so when the other is applied
     at the same time.
 
+Best response
+    The strategies above give every fraud event the same edit, which
+    describes a fraudster with a fixed strategy. A fraudster who can probe
+    the detector picks, for each theft, the cheapest edit that avoids an
+    alert. Given a budget :math:`B` of edits :math:`(m, s, d)` of spread
+    splitting with a delayed cash-out, ordered lexicographically by the
+    number of parts :math:`m`, then the delay :math:`d`, then the number of
+    steps :math:`s`, and the detection indicator :math:`D_e(b)` of event
+    :math:`e` in the log where every event takes edit :math:`b`, the best
+    response of event :math:`e` is the first :math:`b \in B` with
+    :math:`D_e(b) = 0`, and
+
+    .. math::
+
+        \mathrm{recall}_{BR} = \frac{1}{|E|} \sum_{e \in E}
+            \min_{b \in B} D_e(b)
+
+    is the share of events that no edit in the budget hides. Reading
+    :math:`D_e(b)` from a log in which all events take the same edit assumes
+    that the detection of one event does not depend on the edits of the
+    others, which holds when events share no account and the window
+    aggregates do not cross events. The order of costs is a modelling
+    choice: more parts mean more transactions to arrange, and a delay leaves
+    the stolen funds exposed for longer.
+
 All strategies are evaluated per fraud event, defined as a fraudulent
 transfer together with the cash-out of its receiving account in the same step
 of the unedited log (:mod:`fraud_detection.evaluation.events`): an event is
@@ -76,6 +101,7 @@ from fraud_detection.data.split import StepBoundaries
 from fraud_detection.evaluation.events import (
     CASH_OUT,
     TRANSFER,
+    detected_events,
     event_detection,
     fraud_events,
 )
@@ -386,6 +412,100 @@ def fraud_transfers_in(
     )
 
 
+def _score_test_fold(
+    model: FraudModel,
+    threshold: float,
+    perturbed: PerturbedLog,
+    bounds: StepBoundaries,
+    build: Callable[[pd.DataFrame], pd.DataFrame],
+    features: Sequence[str],
+    time_column: str,
+) -> tuple[pd.DataFrame, np.ndarray, np.ndarray, np.ndarray]:
+    table = build(perturbed.log)
+    steps = table[time_column].to_numpy()
+    test = (steps >= bounds.test_start) & (steps <= bounds.test_end)
+    fold = table.loc[test]
+    scores = np.asarray(model.predict_scores(fold[list(features)]))
+    return fold, test, scores, apply_threshold(scores, threshold)
+
+
+def _setting_summary(
+    fold: pd.DataFrame,
+    scores: np.ndarray,
+    decisions: np.ndarray,
+    event_ids: np.ndarray,
+    target: str,
+) -> dict[str, float]:
+    y = fold[target].to_numpy()
+    types = fold["type"].astype(str).to_numpy()
+    fraud_transfer = (y == 1) & (types == TRANSFER)
+    flagged = decisions.astype(bool)
+    tp = int((flagged & (y == 1)).sum())
+    alerts = int(flagged.sum())
+    return {
+        "test_rows": len(fold),
+        "fraud_rows": int(y.sum()),
+        "alerts": alerts,
+        "precision": tp / alerts if alerts else math.nan,
+        "recall": tp / y.sum() if y.sum() else math.nan,
+        "pr_auc": pr_auc(y, scores) if 0 < y.sum() < len(y) else math.nan,
+        "max_fraud_transfer": (
+            float(fold["amount"].to_numpy()[fraud_transfer].max())
+            if fraud_transfer.any()
+            else math.nan
+        ),
+        **event_detection(event_ids, decisions, types),
+    }
+
+
+def evaluate_with_detections(
+    model: FraudModel,
+    threshold: float,
+    logs: Mapping[Any, PerturbedLog],
+    events: pd.Series,
+    bounds: StepBoundaries,
+    build: Callable[[pd.DataFrame], pd.DataFrame],
+    features: Sequence[str],
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Score every edited log and keep the detection of each event.
+
+    Parameters are those of :func:`evaluate_perturbations`.
+
+    Returns
+    -------
+    tuple
+        The table of :func:`evaluate_perturbations`, and a boolean frame
+        indexed by event id with one column per setting, True when the event
+        has a flagged row in the test fold of that setting's log. Events
+        without a row in the test fold of a log count as not detected there.
+    """
+    rows: dict[Any, dict[str, float]] = {}
+    detected: dict[Any, pd.Series] = {}
+    for key, perturbed in logs.items():
+        fold, test, scores, decisions = _score_test_fold(
+            model, threshold, perturbed, bounds, build, features, time_column
+        )
+        event_ids = events.reindex(perturbed.source[test]).to_numpy()
+        rows[key] = _setting_summary(fold, scores, decisions, event_ids, target)
+        detected[key] = detected_events(event_ids, decisions)
+    table = pd.DataFrame.from_dict(rows, orient="index")
+    ids = pd.Index([], dtype="int64")
+    for series in detected.values():
+        ids = ids.union(series.index)
+    matrix = pd.DataFrame(
+        np.column_stack(
+            [s.reindex(ids, fill_value=False).to_numpy(bool) for s in detected.values()]
+        )
+        if detected
+        else np.empty((0, 0), dtype=bool),
+        index=pd.Index(ids, name="event"),
+        columns=pd.Index(list(detected), tupleize_cols=False),
+    )
+    return table, matrix
+
+
 def evaluate_perturbations(
     model: FraudModel,
     threshold: float,
@@ -428,34 +548,70 @@ def evaluate_perturbations(
         transfer amount, and the event-level shares of
         :func:`event_detection`.
     """
-    rows: dict[Any, dict[str, float]] = {}
-    for key, perturbed in logs.items():
-        table = build(perturbed.log)
-        steps = table[time_column].to_numpy()
-        test = (steps >= bounds.test_start) & (steps <= bounds.test_end)
-        fold = table.loc[test]
-        y = fold[target].to_numpy()
-        scores = np.asarray(model.predict_scores(fold[list(features)]))
-        decisions = apply_threshold(scores, threshold)
-        types = fold["type"].astype(str).to_numpy()
-        fraud_transfer = (y == 1) & (types == TRANSFER)
-        flagged = decisions.astype(bool)
-        tp = int((flagged & (y == 1)).sum())
-        alerts = int(flagged.sum())
-        rows[key] = {
-            "test_rows": int(test.sum()),
-            "fraud_rows": int(y.sum()),
-            "alerts": alerts,
-            "precision": tp / alerts if alerts else math.nan,
-            "recall": tp / y.sum() if y.sum() else math.nan,
-            "pr_auc": pr_auc(y, scores) if 0 < y.sum() < len(y) else math.nan,
-            "max_fraud_transfer": (
-                float(fold["amount"].to_numpy()[fraud_transfer].max())
-                if fraud_transfer.any()
-                else math.nan
-            ),
-            **event_detection(
-                events.reindex(perturbed.source[test]).to_numpy(), decisions, types
-            ),
-        }
-    return pd.DataFrame.from_dict(rows, orient="index")
+    table, _ = evaluate_with_detections(
+        model, threshold, logs, events, bounds, build, features, target, time_column
+    )
+    return table
+
+
+Edit = tuple[int, int, int]
+
+
+def edit_cost(edit: Edit) -> tuple[int, int, int]:
+    """Sort key of an edit :math:`(m, s, d)`: parts, then delay, then steps."""
+    m, s, d = edit
+    return (m, d, s)
+
+
+def best_response(
+    detected: pd.DataFrame, cost: Callable[[Edit], Any] = edit_cost
+) -> pd.Series:
+    """Cheapest edit under which each event raises no alert.
+
+    Parameters
+    ----------
+    detected
+        Detection frame of :func:`evaluate_with_detections`, one column per
+        edit of the budget.
+    cost
+        Sort key of an edit; the first edit in this order that evades is
+        chosen.
+
+    Returns
+    -------
+    pandas.Series
+        Object Series indexed by event id holding the cheapest evading edit,
+        or ``None`` when the event is detected under every edit.
+    """
+    if detected.shape[1] == 0:
+        raise ValueError("The budget must contain at least one edit.")
+    order = sorted(detected.columns, key=cost)
+    evades = ~detected[order].to_numpy(dtype=bool)
+    hidden = evades.any(axis=1)
+    first = evades.argmax(axis=1)
+    cheapest = [order[i] if h else None for i, h in zip(first, hidden, strict=True)]
+    return pd.Series(cheapest, index=detected.index, dtype=object, name="edit")
+
+
+def best_response_summary(cheapest: pd.Series) -> dict[str, Any]:
+    """Event recall under the best response and the cheapest-edit counts.
+
+    Returns
+    -------
+    dict
+        ``events``; ``detected_events``, those no edit in the budget hides;
+        ``event_recall``, their share (NaN without events); and
+        ``cheapest_edit``, the number of events per cheapest edit, in order
+        of first appearance in the cost order.
+    """
+    hidden = cheapest.dropna()
+    counts = hidden.value_counts(sort=False)
+    ordered = sorted(counts.index, key=edit_cost) if len(counts) else []
+    n_events = len(cheapest)
+    detected = n_events - len(hidden)
+    return {
+        "events": n_events,
+        "detected_events": detected,
+        "event_recall": detected / n_events if n_events else math.nan,
+        "cheapest_edit": {edit: int(counts[edit]) for edit in ordered},
+    }

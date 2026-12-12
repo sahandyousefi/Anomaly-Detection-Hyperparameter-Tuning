@@ -43,7 +43,7 @@ endif
 .DEFAULT_GOAL := help
 .PHONY: help install install-all data data-verify train train-tuned tune evaluate backtest \
 	label-delay retraining cost-weighting feedback-loop evasion evasion-window evasion-augmentation \
-	evasion-combined evasion-grid compare-runs report \
+	evasion-combined evasion-best-response evasion-grid compare-runs report \
 	score test \
 	lint format check smoke serve docker-build docker-up clean
 
@@ -107,6 +107,10 @@ evasion: $(DATA_DEP)  ## Test-fold event recall under the evasion strategies
 
 evasion-combined: $(DATA_DEP)  ## Event recall under spread splitting with a delayed cash-out
 	$(CLI) evasion --config $(CONFIG) --strategy spread-and-delay \
+		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
+
+evasion-best-response: $(DATA_DEP)  ## Event recall when each event takes its cheapest evading edit
+	$(CLI) evasion --config $(CONFIG) --strategy best-response \
 		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
 
 WINDOWS ?= 0 6 24
