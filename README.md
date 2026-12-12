@@ -177,6 +177,8 @@ fraud-detection evasion --strategy amount-splitting --parts 1 2 4 8 --output art
 fraud-detection evasion --strategy delayed-cash-out --delays 0 1 6 24 --output artifacts/evasion
 fraud-detection evasion --strategy spread-splitting --parts 2 4 8 --steps 1 2 4 --output artifacts/evasion
 fraud-detection evasion --strategy spread-splitting --window-steps 0 6 24 --output artifacts/evasion
+fraud-detection evasion --strategy spread-splitting --ablate balance network window --window-steps 6 \
+    --output artifacts/evasion
 fraud-detection evasion --strategy spread-and-delay --parts 4 8 --steps 1 4 --delays 0 1 6 \
     --output artifacts/evasion
 fraud-detection evasion --strategy best-response --parts 2 4 8 --steps 1 2 4 --delays 0 1 6 \

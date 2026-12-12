@@ -42,7 +42,8 @@ endif
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-all data data-verify train train-tuned tune evaluate backtest \
-	label-delay retraining cost-weighting feedback-loop evasion evasion-window evasion-augmentation \
+	label-delay retraining cost-weighting feedback-loop evasion evasion-window evasion-ablation \
+	evasion-augmentation \
 	evasion-combined evasion-best-response evasion-grid compare-runs report \
 	score test \
 	lint format check smoke serve docker-build docker-up clean
@@ -119,6 +120,11 @@ evasion-window: $(DATA_DEP)  ## Evasion recall with and without the windowed agg
 	$(CLI) evasion --config $(CONFIG) --window-steps $(WINDOWS) \
 		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
 	$(CLI) evasion --config $(CONFIG) --strategy spread-splitting --window-steps $(WINDOWS) \
+		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
+
+evasion-ablation: $(DATA_DEP)  ## Spread-splitting recall with each feature group disabled
+	$(CLI) evasion --config $(CONFIG) --strategy spread-splitting \
+		--ablate balance network window --window-steps 6 \
 		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
 
 evasion-augmentation: $(DATA_DEP)  ## Event recall with and without evasion copies in training

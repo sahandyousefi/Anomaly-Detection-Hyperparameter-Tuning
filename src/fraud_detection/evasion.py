@@ -19,11 +19,20 @@ number of events for which each edit is the cheapest, the per-event choice is
 written to ``evasion_best_response_events.csv``, and the event recall under
 the best response is stored in the run file.
 
-With ``--window-steps``, the stress test is repeated once per window length
-of the transfer aggregates (:mod:`fraud_detection.features.window`, 0 for
-none), refitting the model and threshold each time, and the results are
-written to ``evasion_<strategy>_window_ablation.csv``, ``.md``, and
-``_run.json`` with a leading ``window_steps`` index level.
+With ``--ablate``, the stress test is repeated with the full feature set and
+with each named group disabled (``balance`` for the balance residuals,
+``network`` for :mod:`fraud_detection.features.network`, ``window`` for the
+transfer aggregates of :mod:`fraud_detection.features.window`), refitting the
+model and threshold each time, and the results are written to
+``evasion_<strategy>_feature_ablation.csv``, ``.md``, and ``_run.json`` with
+a leading ``features`` index level. A single ``--window-steps`` value then
+sets the window length of the full feature set.
+
+With ``--window-steps`` alone, the stress test is repeated once per window
+length of the transfer aggregates (0 for none), the special case of the
+ablation in which only the window length changes, and the results are written
+to ``evasion_<strategy>_window_ablation.csv``, ``.md``, and ``_run.json`` with
+a leading ``window_steps`` index level.
 
 Usage::
 
@@ -32,6 +41,8 @@ Usage::
     fraud-detection evasion --strategy delayed-cash-out --delays 0 1 6 24
     fraud-detection evasion --strategy spread-splitting --parts 4 8 --steps 1 2 4
     fraud-detection evasion --strategy spread-splitting --window-steps 0 6 24
+    fraud-detection evasion --strategy spread-splitting --ablate balance network \
+        window --window-steps 6
     fraud-detection evasion --strategy spread-and-delay --parts 4 8 --steps 1 4 \
         --delays 0 1 6
     fraud-detection evasion --strategy best-response --parts 2 4 8 --steps 1 4 \
@@ -43,7 +54,8 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from dataclasses import dataclass, field, replace
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +63,12 @@ import numpy as np
 import pandas as pd
 
 from fraud_detection import __version__
-from fraud_detection.config import Config, load_config, load_model_override
+from fraud_detection.config import (
+    Config,
+    FeaturesConfig,
+    load_config,
+    load_model_override,
+)
 from fraud_detection.data.resample import prepare_modeling_folds, with_row_weights
 from fraud_detection.data.split import StepBoundaries, TimeSplit, time_split
 from fraud_detection.evaluate import markdown_table
@@ -387,6 +404,104 @@ def evasion_from_config(
     return EvasionOutput(strategy, result, threshold, len(edited), truncated, cheapest)
 
 
+FEATURE_GROUPS: tuple[str, ...] = ("balance", "network", "window")
+FULL_FEATURES = "all"
+
+
+def without_group(features: FeaturesConfig, group: str) -> FeaturesConfig:
+    """Feature switches with one group of :data:`FEATURE_GROUPS` disabled.
+
+    Raises
+    ------
+    ValueError
+        If the group is unknown or already disabled, in which case the
+        ablation would refit the same model.
+    """
+    if group not in FEATURE_GROUPS:
+        raise ValueError(f"Unknown feature group: {group!r}.")
+    enabled = {
+        "balance": features.balance_features,
+        "network": features.network_features,
+        "window": features.window_steps > 0,
+    }
+    if not enabled[group]:
+        raise ValueError(f"The {group} feature group is already disabled.")
+    if group == "balance":
+        return replace(features, balance_features=False)
+    if group == "network":
+        return replace(features, network_features=False)
+    return replace(features, window_steps=0)
+
+
+def group_settings(
+    features: FeaturesConfig, groups: tuple[str, ...]
+) -> dict[str, FeaturesConfig]:
+    """Full feature set followed by one setting per disabled group.
+
+    Returns
+    -------
+    dict
+        ``"all"`` mapped to ``features``, then ``"no_<group>"`` for each
+        group in ``groups``, in the order given.
+    """
+    if not groups:
+        raise ValueError("groups must not be empty.")
+    settings = {FULL_FEATURES: features}
+    for group in dict.fromkeys(groups):
+        settings[f"no_{group}"] = without_group(features, group)
+    return settings
+
+
+def feature_ablation(
+    df: pd.DataFrame,
+    config: Config,
+    strategy: str,
+    settings: Mapping[Any, FeaturesConfig],
+    level: str = "features",
+    values: tuple[int, ...] | None = None,
+    cap: float | None = None,
+    steps: tuple[int, ...] | None = None,
+    delays: tuple[int, ...] | None = None,
+) -> pd.DataFrame:
+    """Repeat one stress test under several feature sets, refitting each time.
+
+    Parameters
+    ----------
+    df, config, strategy, values, cap, steps, delays
+        As for :func:`evasion_from_config`.
+    settings
+        Feature switches keyed by setting label, one refit of the model and
+        threshold each, for example from :func:`group_settings`.
+    level
+        Name of the index level that holds the setting labels.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The tables of :func:`evasion_from_config` stacked under a leading
+        ``level``, with the number of model inputs in a ``n_features``
+        column and the validation threshold of each refit in a
+        ``threshold`` column.
+    """
+    if not settings:
+        raise ValueError("settings must not be empty.")
+    tables = {}
+    for key, features in settings.items():
+        output = evasion_from_config(
+            df,
+            replace(config, features=features),
+            strategy,
+            values,
+            cap,
+            steps,
+            delays,
+        )
+        tables[key] = output.table.assign(
+            n_features=len(feature_columns(features)), threshold=output.threshold
+        )
+    return pd.concat(tables, names=[level])
+
+
 def window_ablation(
     df: pd.DataFrame,
     config: Config,
@@ -397,39 +512,72 @@ def window_ablation(
     steps: tuple[int, ...] | None = None,
     delays: tuple[int, ...] | None = None,
 ) -> pd.DataFrame:
-    """Repeat one stress test with and without the windowed transfer features.
+    """Repeat one stress test per window length of the transfer aggregates.
+
+    The special case of :func:`feature_ablation` in which only
+    ``features.window_steps`` changes.
 
     Parameters
     ----------
     df, config, strategy, values, cap, steps, delays
         As for :func:`evasion_from_config`.
     windows
-        Window lengths :math:`h` of the transfer aggregates, one refit each;
-        0 disables the group.
+        Window lengths :math:`h`, one refit each; 0 disables the group.
 
     Returns
     -------
     pandas.DataFrame
-        The tables of :func:`evasion_from_config` stacked under a leading
-        ``window_steps`` level, with the validation threshold of each refit
-        in a ``threshold`` column.
+        The output of :func:`feature_ablation` with a leading
+        ``window_steps`` level.
     """
     if not windows:
         raise ValueError("windows must not be empty.")
-    tables = {}
-    for h in windows:
-        features = replace(config.features, window_steps=h)
-        output = evasion_from_config(
-            df,
-            replace(config, features=features),
-            strategy,
-            values,
-            cap,
-            steps,
-            delays,
-        )
-        tables[h] = output.table.assign(threshold=output.threshold)
-    return pd.concat(tables, names=["window_steps"])
+    settings = {h: replace(config.features, window_steps=h) for h in windows}
+    return feature_ablation(
+        df, config, strategy, settings, "window_steps", values, cap, steps, delays
+    )
+
+
+def save_ablation(
+    table: pd.DataFrame,
+    config: Config,
+    strategy: str,
+    output_dir: Path,
+    settings: dict[str, Any],
+    synthetic: bool = False,
+    kind: str = "window",
+    features: Mapping[Any, FeaturesConfig] | None = None,
+) -> dict[str, Path]:
+    """Write an ablation table and its run metadata.
+
+    Files are named ``evasion_<strategy>_<kind>_ablation``; ``features``,
+    when given, records the feature switches of every setting.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"evasion_{strategy.replace('-', '_')}_{kind}_ablation"
+    paths = {
+        "csv": output_dir / f"{stem}.csv",
+        "markdown": output_dir / f"{stem}.md",
+        "run": output_dir / f"{stem}_run.json",
+    }
+    table.to_csv(paths["csv"])
+    paths["markdown"].write_text(markdown_table(table))
+    run: dict[str, Any] = {
+        "package_version": __version__,
+        "synthetic_data": synthetic,
+        "seed": config.seed,
+        "model": config.model.name,
+        "strategy": strategy,
+        "settings": settings,
+        "threshold_strategy": config.evaluation.threshold_strategy,
+    }
+    if features is not None:
+        run["features"] = {
+            str(key): {**asdict(value), "history_roles": list(value.history_roles)}
+            for key, value in features.items()
+        }
+    paths["run"].write_text(json.dumps(run, indent=2) + "\n")
+    return paths
 
 
 def save_window_ablation(
@@ -440,27 +588,8 @@ def save_window_ablation(
     settings: dict[str, Any],
     synthetic: bool = False,
 ) -> dict[str, Path]:
-    """Write the ablation table and its run metadata."""
-    output_dir.mkdir(parents=True, exist_ok=True)
-    stem = "evasion_" + strategy.replace("-", "_") + "_window_ablation"
-    paths = {
-        "csv": output_dir / f"{stem}.csv",
-        "markdown": output_dir / f"{stem}.md",
-        "run": output_dir / f"{stem}_run.json",
-    }
-    table.to_csv(paths["csv"])
-    paths["markdown"].write_text(markdown_table(table))
-    run = {
-        "package_version": __version__,
-        "synthetic_data": synthetic,
-        "seed": config.seed,
-        "model": config.model.name,
-        "strategy": strategy,
-        "settings": settings,
-        "threshold_strategy": config.evaluation.threshold_strategy,
-    }
-    paths["run"].write_text(json.dumps(run, indent=2) + "\n")
-    return paths
+    """Write the window ablation table and its run metadata."""
+    return save_ablation(table, config, strategy, output_dir, settings, synthetic)
 
 
 _TRUNCATION_KEYS = {
@@ -596,6 +725,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         " (0 for none) and write the window ablation table instead.",
     )
     parser.add_argument(
+        "--ablate",
+        choices=FEATURE_GROUPS,
+        nargs="+",
+        default=None,
+        metavar="GROUP",
+        help="Repeat the test with each of these feature groups disabled"
+        f" ({', '.join(FEATURE_GROUPS)}) and write the feature ablation table"
+        " instead.",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -630,12 +769,56 @@ def _settings(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _log_ablation(table: pd.DataFrame, markdown: Path) -> None:
-    recall = table["event_recall"].groupby(level="window_steps").min()
+    level = table.index.names[0]
+    recall = table["event_recall"].groupby(level=level, sort=False).min()
     logger.info(
-        "Lowest event recall per window length: %s; table in %s",
-        ", ".join(f"h={h}: {r:.3f}" for h, r in recall.items()),
+        "Lowest event recall per %s setting: %s; table in %s",
+        level,
+        ", ".join(f"{key}: {r:.3f}" for key, r in recall.items()),
         markdown,
     )
+
+
+def _run_group_ablation(
+    df: pd.DataFrame,
+    config: Config,
+    args: argparse.Namespace,
+    settings: dict[str, Any],
+    grid: tuple[tuple[int, ...], tuple[int, ...] | None, tuple[int, ...] | None],
+    target: Path,
+) -> None:
+    if args.window_steps is not None:
+        if len(args.window_steps) != 1:
+            raise ValueError("With --ablate, give a single --window-steps value.")
+        features = replace(config.features, window_steps=args.window_steps[0])
+        config = replace(config, features=features)
+        settings["window_steps"] = args.window_steps[0]
+    groups = tuple(args.ablate)
+    feature_sets = group_settings(config.features, groups)
+    values, steps, delays = grid
+    table = feature_ablation(
+        df,
+        config,
+        args.strategy,
+        feature_sets,
+        "features",
+        values,
+        args.cap,
+        steps,
+        delays,
+    )
+    settings["ablate"] = list(groups)
+    paths = save_ablation(
+        table,
+        config,
+        args.strategy,
+        target,
+        settings,
+        args.synthetic_rows is not None,
+        "feature",
+        feature_sets,
+    )
+    _log_ablation(table, paths["markdown"])
 
 
 def run_from_args(args: argparse.Namespace) -> int:
@@ -654,6 +837,9 @@ def run_from_args(args: argparse.Namespace) -> int:
         delays = tuple(settings["delay"])
     target = args.output or config.paths.artifacts / "evasion"
     synthetic = args.synthetic_rows is not None
+    if args.ablate is not None:
+        _run_group_ablation(df, config, args, settings, (values, steps, delays), target)
+        return 0
     if args.window_steps is not None:
         windows = tuple(args.window_steps)
         table = window_ablation(

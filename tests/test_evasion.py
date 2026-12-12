@@ -27,9 +27,12 @@ from fraud_detection.evaluation.evasion import (
 from fraud_detection.evaluation.events import NO_EVENT, event_detection, fraud_events
 from fraud_detection.evasion import (
     evasion_from_config,
+    feature_ablation,
     fit_on_split,
+    group_settings,
     response_budget,
     window_ablation,
+    without_group,
 )
 from fraud_detection.features.build import build_features, feature_columns
 
@@ -612,3 +615,64 @@ def test_cash_out_delays_follow_their_transfers(log):
     assert steps.loc[per_cash_out.index].equals(expected.astype(steps.dtype))
     with pytest.raises(ValueError, match="at least 0"):
         delay_cash_outs(log, per_cash_out.index, per_cash_out - 10)
+
+
+def test_group_settings_disable_one_group_each():
+    features = FeaturesConfig(network_features=True, window_steps=6)
+    settings = group_settings(features, ("balance", "network", "window"))
+    assert list(settings) == ["all", "no_balance", "no_network", "no_window"]
+    assert settings["all"] == features
+    assert not settings["no_balance"].balance_features
+    assert not settings["no_network"].network_features
+    assert settings["no_window"].window_steps == 0
+    assert settings["no_window"].network_features
+    with pytest.raises(ValueError, match="already disabled"):
+        without_group(FeaturesConfig(window_steps=0), "window")
+    with pytest.raises(ValueError, match="Unknown feature group"):
+        without_group(features, "history")
+    with pytest.raises(ValueError, match="empty"):
+        group_settings(features, ())
+
+
+def test_feature_ablation_refits_per_group(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    settings = group_settings(config.features, ("balance", "network"))
+    table = feature_ablation(log, config, "amount-splitting", settings, values=(1, 2))
+    assert table.index.names == ["features", "parts"]
+    assert list(table.index.unique("features")) == ["all", "no_balance", "no_network"]
+    assert table["events"].nunique() == 1
+    n_features = table["n_features"].groupby(level="features").first()
+    assert n_features["no_balance"] < n_features["all"]
+    assert n_features["no_network"] < n_features["all"]
+    full = evasion_from_config(log, config, "amount-splitting", (1, 2))
+    pd.testing.assert_frame_equal(
+        table.loc["all"].drop(columns=["n_features", "threshold"]),
+        full.table,
+        check_names=False,
+    )
+    with pytest.raises(ValueError, match="settings"):
+        feature_ablation(log, config, "amount-splitting", {})
+
+
+def test_cli_feature_ablation(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    options = ["--parts", "4", "--ablate", "network", "window", "--window-steps", "3"]
+    assert cli.main(["evasion", *options, *args]) == 0
+    stem = out / "evasion_amount_splitting_feature_ablation"
+    run = json.loads(stem.with_name(stem.name + "_run.json").read_text())
+    assert run["settings"]["ablate"] == ["network", "window"]
+    assert run["settings"]["window_steps"] == 3
+    assert run["features"]["all"]["window_steps"] == 3
+    assert run["features"]["no_window"]["window_steps"] == 0
+    assert run["features"]["no_network"]["network_features"] is False
+    table = pd.read_csv(stem.with_suffix(".csv"), index_col=[0, 1])
+    assert list(table.index) == [("all", 4), ("no_network", 4), ("no_window", 4)]
+    assert not (out / "evasion_amount_splitting.csv").exists()
+    with pytest.raises(ValueError, match="single --window-steps"):
+        cli.main(["evasion", "--ablate", "window", "--window-steps", "3", "6", *args])
