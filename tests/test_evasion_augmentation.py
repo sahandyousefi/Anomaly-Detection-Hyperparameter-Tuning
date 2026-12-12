@@ -95,25 +95,25 @@ def grid(log, config):
 
 def test_grid_scores_every_model_on_every_test_edit(grid):
     table = grid.table
-    assert table.index.names == ["test_parts", "test_steps", "model"]
+    assert table.index.names == ["test_parts", "test_steps", "test_delay", "model"]
     assert list(table.index) == [
-        (m, s, model) for m in (1, 3) for s in (1, 2) for model in MODELS
+        (m, s, 0, model) for m in (1, 3) for s in (1, 2) for model in MODELS
     ]
     assert table["events"].nunique() == 1
 
 
 def test_grid_cells_match_the_single_comparison(grid, output):
-    trained = grid.table.loc[(3, 2)]
+    trained = grid.table.loc[(3, 2, 0)]
     single = output.table.loc["evasion"]
     pd.testing.assert_frame_equal(trained, single, check_names=False)
-    clean = grid.table.loc[(1, 1)]
+    clean = grid.table.loc[(1, 1, 0)]
     pd.testing.assert_frame_equal(clean, output.table.loc["clean"], check_names=False)
     assert grid.thresholds == output.thresholds
 
 
 def test_one_test_part_leaves_the_log_unedited(grid):
     table = grid.table
-    pd.testing.assert_frame_equal(table.loc[(1, 1)], table.loc[(1, 2)])
+    pd.testing.assert_frame_equal(table.loc[(1, 1, 0)], table.loc[(1, 2, 0)])
 
 
 def test_grid_rejects_empty_or_invalid_edits(log, config):
@@ -122,6 +122,24 @@ def test_grid_rejects_empty_or_invalid_edits(log, config):
         generalisation_grid(log, config, settings, (), (1,))
     with pytest.raises(ValueError, match="at least 1"):
         generalisation_grid(log, config, settings, (0, 2), (1,))
+    with pytest.raises(ValueError, match="empty"):
+        generalisation_grid(log, config, settings, (2,), (1,), ())
+    with pytest.raises(ValueError, match="non-negative"):
+        generalisation_grid(log, config, settings, (2,), (1,), (-1,))
+
+
+def test_grid_crosses_test_delays(log, config):
+    settings = AugmentationSettings(parts=3, steps=2, delay=2)
+    grid = generalisation_grid(log, config, settings, (3,), (2,), (0, 2))
+    assert list(grid.table.index.unique("test_delay")) == [0, 2]
+    single = augmentation_from_config(
+        log,
+        config,
+        replace(settings, test_parts=3, test_steps=2, test_delay=2),
+    )
+    pd.testing.assert_frame_equal(
+        grid.table.loc[(3, 2, 2)], single.table.loc["evasion"], check_names=False
+    )
 
 
 def test_random_edits_add_two_models(log, config, output):
@@ -204,7 +222,11 @@ def test_cli_writes_the_grid(tmp_path: Path) -> None:
     options += ["--random-parts", "2", "8"]
     assert cli.main(["evasion-augmentation", *options, *args]) == 0
     run = json.loads((out / "evasion_augmentation_grid_run.json").read_text())
-    assert run["grid"] == {"test_parts": [1, 4, 8], "test_steps": [2]}
+    assert run["grid"] == {
+        "test_parts": [1, 4, 8],
+        "test_steps": [2],
+        "test_delays": [0],
+    }
     assert run["settings"] == {
         "parts": 4,
         "steps": 2,
@@ -215,7 +237,8 @@ def test_cli_writes_the_grid(tmp_path: Path) -> None:
         "random_delays": [],
     }
     assert run["random_training_copies"] > 0
-    table = pd.read_csv(out / "evasion_augmentation_grid.csv", index_col=[0, 1, 2])
-    assert list(table.index.names) == ["test_parts", "test_steps", "model"]
+    table = pd.read_csv(out / "evasion_augmentation_grid.csv", index_col=[0, 1, 2, 3])
+    names = ["test_parts", "test_steps", "test_delay", "model"]
+    assert list(table.index.names) == names
     assert len(table) == 3 * (len(MODELS) + len(RANDOM_MODELS))
     assert not (out / "evasion_augmentation.csv").exists()

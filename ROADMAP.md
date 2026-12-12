@@ -154,7 +154,6 @@ Phase 14 trains on one evasion edit and tests on the same edit, which is the mos
 
 Every stress test so far applies one edit to all fraud events and reports the share still detected, which describes a fraudster who uses a fixed strategy. A fraudster who can probe the detector chooses, for each theft, the cheapest edit that avoids an alert, so the relevant quantity is the share of events that no edit in a budget can hide. The augmentation grid is also limited to splitting and spreading, the balance-residual ablation recommended in the model card has to be run by hand, and the evasion tables are not part of the run report. This phase adds a per-event best response, extends augmentation to delayed cash-outs, generalises the feature ablation, and brings the robustness results into the report.
 
-- [ ] Delayed cash-out copies in augmentation, part 2: the generalisation grid extended to test edits $(m', s', d')$
 - [ ] Feature-group ablation for the stress tests: repeat a strategy with the balance residuals, the network features, or the window aggregates disabled, one refit per setting, in one table; `--window-steps` becomes a special case
 - [ ] `fraud-detection report --evasion DIR`: add the stress-test, best-response, augmentation, and grid tables found in an evasion directory to the run report, with their run settings
 - [ ] `docs/methodology.md` and model card sections on the best response, delayed-cash-out augmentation, and the feature-group ablation, with their assumptions
@@ -288,3 +287,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-11: `docs/methodology.md` and model card sections on copy weighting, the generalisation grid, combined evasion, and the account-level intervals, with their assumptions
 - [x] 2026-12-12: Best-response evasion: for each test fraud event, the cheapest edit $(m, s, d)$ in a given budget under which none of its rows is flagged at the fixed threshold, ordered by the number of parts and then by the delay; report event recall under the best response and the distribution of the cheapest edit, computed from logs in which all events take the same edit
 - [x] 2026-12-12: Delayed cash-out copies in augmentation, part 1: a training delay $d$ (fixed or drawn per transfer) applied to the paired cash-outs, with the moved cash-outs added to the copies, and a cash-out delay $d'$ for the evasion test log
+- [x] 2026-12-12: Delayed cash-out copies in augmentation, part 2: the generalisation grid extended to test edits $(m', s', d')$

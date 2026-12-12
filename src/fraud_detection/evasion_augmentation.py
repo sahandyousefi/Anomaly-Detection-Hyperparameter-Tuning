@@ -38,13 +38,13 @@ Written to the output directory: ``evasion_augmentation.csv`` and ``.md``
 with one row per test log and model, and ``evasion_augmentation_run.json``
 with the data source, seed, thresholds, number of copies, and settings.
 
-With ``--grid-parts`` or ``--grid-steps``, the models fitted with one
-training edit :math:`(m, s)` are scored on every test edit :math:`(m', s')`
-of a grid instead (:func:`generalisation_grid`), with the recall difference
-and its paired interval per cell, and the results are written to
-``evasion_augmentation_grid.csv``, ``.md``, and ``_run.json``. Cells with
-:math:`(m', s') \ne (m, s)` measure how far the augmentation generalises to
-edits it was not trained on.
+With ``--grid-parts``, ``--grid-steps``, or ``--grid-delays``, the models
+fitted with one training edit :math:`(m, s, d)` are scored on every test edit
+:math:`(m', s', d')` of a grid instead (:func:`generalisation_grid`), with the
+recall difference and its paired interval per cell, and the results are
+written to ``evasion_augmentation_grid.csv``, ``.md``, and ``_run.json``.
+Cells with :math:`(m', s', d') \ne (m, s, d)` measure how far the
+augmentation generalises to edits it was not trained on.
 
 Usage::
 
@@ -53,6 +53,8 @@ Usage::
     fraud-detection evasion-augmentation --parts 4 --steps 2 --delay 6
     fraud-detection evasion-augmentation --parts 4 --steps 2 \
         --random-parts 2 4 8 --random-delays 0 1 6 --test-delay 6
+    fraud-detection evasion-augmentation --parts 4 --steps 2 --delay 6 \
+        --grid-parts 1 4 --grid-steps 1 2 --grid-delays 0 1 6
     fraud-detection evasion-augmentation --parts 4 --steps 2 \
         --grid-parts 1 2 4 8 --grid-steps 1 2 4
     fraud-detection evasion-augmentation --parts 4 --steps 2 \
@@ -413,6 +415,7 @@ def generalisation_grid(
     settings: AugmentationSettings,
     test_parts: Sequence[int],
     test_steps: Sequence[int],
+    test_delays: Sequence[int] = (0,),
 ) -> AugmentationOutput:
     """Score the models of one training edit on a grid of test edits.
 
@@ -424,30 +427,34 @@ def generalisation_grid(
         Experiment configuration, as for :func:`augmentation_from_config`.
     settings
         Training edit and cap; the test fields are ignored.
-    test_parts, test_steps
-        Minimum parts :math:`m'` and steps :math:`s'` of the test edits,
-        crossed. Without a cap, :math:`m' = 1` leaves the test log unedited.
+    test_parts, test_steps, test_delays
+        Minimum parts :math:`m'`, steps :math:`s'`, and cash-out delays
+        :math:`d'` of the test edits, crossed. Without a cap,
+        :math:`m' = 1` with :math:`d' = 0` leaves the test log unedited.
 
     Returns
     -------
     AugmentationOutput
         One row per test edit and model, indexed by ``test_parts``,
-        ``test_steps``, and ``model``, with the columns of
+        ``test_steps``, ``test_delay``, and ``model``, with the columns of
         :func:`augmentation_from_config`.
     """
-    if not test_parts or not test_steps:
-        raise ValueError("test_parts and test_steps must not be empty.")
+    if not test_parts or not test_steps or not test_delays:
+        raise ValueError("test_parts, test_steps, and test_delays must not be empty.")
     if min(test_parts) < 1 or min(test_steps) < 1:
         raise ValueError("Test parts and steps must be at least 1.")
+    if min(test_delays) < 0:
+        raise ValueError("Test delays must be non-negative.")
     fitted = _fit_models(df, config, settings)
     rows = {}
     for m in test_parts:
         for s in test_steps:
-            perturbed = _evasion_log(df, fitted, m, s, settings.cap, config)
-            per_model = _score_log(df, fitted, perturbed, config)
-            rows.update({(m, s, name): row for name, row in per_model.items()})
+            for d in test_delays:
+                perturbed = _evasion_log(df, fitted, m, s, settings.cap, config, d)
+                per_model = _score_log(df, fitted, perturbed, config)
+                rows.update({(m, s, d, name): row for name, row in per_model.items()})
     result = pd.DataFrame.from_dict(rows, orient="index")
-    result.index.names = ["test_parts", "test_steps", "model"]
+    result.index.names = ["test_parts", "test_steps", "test_delay", "model"]
     return AugmentationOutput(
         result, _thresholds(fitted), fitted.copies, fitted.random_copies
     )
@@ -463,8 +470,8 @@ def save_augmentation(
 ) -> dict[str, Path]:
     """Write the comparison table and run metadata.
 
-    With ``grid`` (the ``test_parts`` and ``test_steps`` of
-    :func:`generalisation_grid`), the files are named
+    With ``grid`` (the ``test_parts``, ``test_steps``, and ``test_delays``
+    of :func:`generalisation_grid`), the files are named
     ``evasion_augmentation_grid`` and the grid is recorded in the metadata.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -602,6 +609,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="Consecutive steps of the test edits of the grid (default: --steps).",
     )
     parser.add_argument(
+        "--grid-delays",
+        type=int,
+        nargs="+",
+        default=None,
+        metavar="D",
+        help="Cash-out delays of the test edits of the grid (default: --delay).",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -632,11 +647,13 @@ def _settings(args: argparse.Namespace) -> AugmentationSettings:
 
 
 def _grid(args: argparse.Namespace) -> dict[str, list[int]] | None:
-    if args.grid_parts is None and args.grid_steps is None:
+    given = (args.grid_parts, args.grid_steps, args.grid_delays)
+    if all(values is None for values in given):
         return None
     parts = [args.parts] if args.grid_parts is None else list(args.grid_parts)
     steps = [args.steps] if args.grid_steps is None else list(args.grid_steps)
-    return {"test_parts": parts, "test_steps": steps}
+    delays = [args.delay] if args.grid_delays is None else list(args.grid_delays)
+    return {"test_parts": parts, "test_steps": steps, "test_delays": delays}
 
 
 def run_from_args(args: argparse.Namespace) -> int:
@@ -651,7 +668,12 @@ def run_from_args(args: argparse.Namespace) -> int:
         output = augmentation_from_config(df, config, settings)
     else:
         output = generalisation_grid(
-            df, config, settings, grid["test_parts"], grid["test_steps"]
+            df,
+            config,
+            settings,
+            grid["test_parts"],
+            grid["test_steps"],
+            grid["test_delays"],
         )
     target = args.output or config.paths.artifacts / "evasion"
     paths = save_augmentation(

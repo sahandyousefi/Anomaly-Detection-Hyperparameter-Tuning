@@ -185,7 +185,8 @@ fraud-detection evasion-augmentation --parts 4 --steps 2 --output artifacts/evas
 fraud-detection evasion-augmentation --parts 4 --steps 2 --delay 6 --random-parts 2 4 8 \
     --random-delays 0 1 6 --output artifacts/evasion
 fraud-detection evasion-augmentation --parts 4 --steps 2 --random-parts 2 4 8 \
-    --random-steps 1 2 4 --grid-parts 1 2 4 8 --grid-steps 1 2 4 --output artifacts/evasion
+    --random-steps 1 2 4 --grid-parts 1 2 4 8 --grid-steps 1 2 4 --grid-delays 0 6 \
+    --output artifacts/evasion
 fraud-detection compare-runs --champion artifacts/model --challenger artifacts/model_tuned
 fraud-detection report --run artifacts/model --backtest artifacts/backtest \
     --label-delay artifacts/label_delay \
