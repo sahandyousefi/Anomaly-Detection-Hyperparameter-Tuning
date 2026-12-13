@@ -1,7 +1,11 @@
 import numpy as np
 import pytest
 
-from fraud_detection.evaluation.review_queue import simulate_queue, summarize_queue
+from fraud_detection.evaluation.review_queue import (
+    simulate_queue,
+    step_capacity,
+    summarize_queue,
+)
 
 
 def _example():
@@ -91,6 +95,32 @@ def test_no_alerts() -> None:
 def test_invalid_capacity_rejected(capacity: object) -> None:
     with pytest.raises(ValueError, match="capacity"):
         simulate_queue(*_example(), threshold=0.5, capacity=capacity)
+
+
+def test_hourly_profile_sets_the_capacity_of_each_step() -> None:
+    # Steps 0, 1, 2 fall in hours 23, 0, and 1
+    profile = np.zeros(24, dtype=int)
+    profile[23] = 3
+    result = simulate_queue(*_example(), threshold=0.5, capacity=profile)
+    assert result.steps["capacity"].tolist() == [3, 0, 0]
+    assert result.steps["reviewed"].tolist() == [3, 0, 0]
+    assert result.steps["backlog"].tolist() == [0, 0, 1]
+    assert result.capacity == pytest.approx(1.0)
+    assert summarize_queue(result)["unreviewed"] == 1
+
+
+def test_step_capacity_wraps_around_the_day() -> None:
+    profile = np.arange(24)
+    assert step_capacity(np.array([1, 24, 25, 49]), profile).tolist() == [0, 23, 0, 0]
+    assert step_capacity(np.array([5, 6]), 2).tolist() == [2, 2]
+
+
+@pytest.mark.parametrize(
+    "profile", [np.zeros(24, dtype=int), np.ones(23, dtype=int), np.full(24, 0.5)]
+)
+def test_invalid_profiles_rejected(profile: np.ndarray) -> None:
+    with pytest.raises(ValueError, match="profile"):
+        simulate_queue(*_example(), threshold=0.5, capacity=profile)
 
 
 def test_mismatched_inputs_rejected() -> None:

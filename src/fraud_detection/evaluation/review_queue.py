@@ -7,8 +7,12 @@ alerts, typically the rows at or above the validation threshold.
 
 Alerts enter the queue at their arrival step :math:`a_i`, ordered within a
 step by decreasing score. In every step :math:`\tau` of the horizon,
-including steps without arrivals, the team reviews up to :math:`B` alerts
-from the head of the queue after that step's arrivals have joined it. The
+including steps without arrivals, the team reviews up to :math:`B_\tau`
+alerts from the head of the queue after that step's arrivals have joined it.
+The capacity is either constant, :math:`B_\tau = B`, or follows an
+hour-of-day profile, :math:`B_\tau = B_{h(\tau)}` with
+:math:`h(\tau) = (\tau - 1) \bmod 24` as in the ``hour_of_day`` feature
+(see :mod:`fraud_detection.evaluation.capacity_profile`). The
 review step :math:`\rho_i` of alert :math:`i` gives its delay
 :math:`d_i = \rho_i - a_i \ge 0`; an alert still waiting after the last step
 is unreviewed and its delay is censored at the end of the horizon. The
@@ -36,6 +40,8 @@ import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike
 
+from fraud_detection.features.build import HOURS_PER_DAY
+
 
 @dataclass(frozen=True)
 class QueueResult:
@@ -44,19 +50,21 @@ class QueueResult:
     Attributes
     ----------
     steps
-        Indexed by step, with columns ``arrivals``, ``reviewed``,
-        ``backlog``, and ``exposed_fraud_amount`` (end of step).
+        Indexed by step, with columns ``capacity``, ``arrivals``,
+        ``reviewed``, ``backlog``, and ``exposed_fraud_amount`` (end of
+        step).
     alerts
         One row per alert in queue order, with columns ``row``, ``step``,
         ``score``, ``fraud``, ``amount``, ``review_step`` (NaN if unreviewed),
         and ``delay`` (censored at the last step if unreviewed).
     capacity
-        Reviews per step.
+        Mean reviews available per step over the horizon, equal to the
+        constant capacity when no profile is used.
     """
 
     steps: pd.DataFrame
     alerts: pd.DataFrame
-    capacity: int
+    capacity: float
 
 
 def _validate(
@@ -78,13 +86,46 @@ def _validate(
     return y.astype(bool), s, t.astype(np.int64), a
 
 
+def step_capacity(horizon: np.ndarray, capacity: int | ArrayLike) -> np.ndarray:
+    """Reviews available in each step of a horizon.
+
+    Parameters
+    ----------
+    horizon
+        Integer steps.
+    capacity
+        A positive integer, the same in every step, or 24 non-negative
+        integers indexed by hour of day with a positive sum.
+
+    Returns
+    -------
+    numpy.ndarray
+        Integer capacity per step of ``horizon``.
+    """
+    if np.ndim(capacity) == 0:
+        if isinstance(capacity, bool) or int(capacity) != capacity or capacity < 1:
+            raise ValueError("capacity must be a positive integer.")
+        return np.full(len(horizon), int(capacity), dtype=np.int64)
+    profile = np.asarray(capacity)
+    if (
+        profile.shape != (HOURS_PER_DAY,)
+        or not np.issubdtype(profile.dtype, np.integer)
+        or (profile < 0).any()
+        or profile.sum() == 0
+    ):
+        raise ValueError(
+            "A capacity profile must hold 24 non-negative integers, not all zero."
+        )
+    return profile[(np.asarray(horizon) - 1) % HOURS_PER_DAY].astype(np.int64)
+
+
 def simulate_queue(
     y_true: ArrayLike,
     y_score: ArrayLike,
     steps: ArrayLike,
     amount: ArrayLike,
     threshold: float,
-    capacity: int,
+    capacity: int | ArrayLike,
 ) -> QueueResult:
     """Review the alerts at or above ``threshold`` with ``capacity`` per step.
 
@@ -101,15 +142,14 @@ def simulate_queue(
     threshold
         Rows with a score at or above it raise an alert.
     capacity
-        Alerts reviewed per step, at least 1.
+        Alerts reviewed per step, at least 1, or an hour-of-day profile of 24
+        integers (see :func:`step_capacity`).
 
     Returns
     -------
     QueueResult
         The horizon runs from the first to the last step of ``steps``.
     """
-    if isinstance(capacity, bool) or int(capacity) != capacity or capacity < 1:
-        raise ValueError("capacity must be a positive integer.")
     y, s, t, a = _validate(y_true, y_score, steps, amount)
     first, last = int(t.min()), int(t.max())
     alert_rows = np.flatnonzero(s >= threshold)
@@ -117,13 +157,14 @@ def simulate_queue(
     order = alert_rows[np.lexsort((-s[alert_rows], t[alert_rows]))]
     arrival = t[order]
     horizon = np.arange(first, last + 1)
+    available = step_capacity(horizon, capacity)
     arrivals = np.bincount(arrival - first, minlength=len(horizon))
     review_step = np.full(len(order), np.nan)
     reviewed = np.zeros(len(horizon), dtype=np.int64)
     head = tail = 0
     for i, step in enumerate(horizon):
         tail += arrivals[i]
-        n = min(capacity, tail - head)
+        n = min(int(available[i]), tail - head)
         review_step[head : head + n] = step
         reviewed[i] = n
         head += n
@@ -144,6 +185,7 @@ def simulate_queue(
     )
     step_frame = pd.DataFrame(
         {
+            "capacity": available,
             "arrivals": arrivals,
             "reviewed": reviewed,
             "backlog": queued_end - reviewed_end,
@@ -153,7 +195,7 @@ def simulate_queue(
         },
         index=pd.Index(horizon, name="step"),
     )
-    return QueueResult(step_frame, alerts, int(capacity))
+    return QueueResult(step_frame, alerts, float(available.mean()))
 
 
 def _exposed_amount(
@@ -179,7 +221,7 @@ def summarize_queue(result: QueueResult) -> dict[str, float]:
     Returns
     -------
     dict
-        ``capacity``, ``alerts``, ``reviewed``, ``unreviewed``,
+        ``capacity`` (mean per step), ``alerts``, ``reviewed``, ``unreviewed``,
         ``mean_backlog``, ``max_backlog``, ``mean_delay`` and ``p90_delay``
         (reviewed alerts), ``max_delay`` (all alerts, censored),
         ``frauds_alerted``, ``mean_fraud_delay`` (reviewed frauds),
@@ -193,7 +235,7 @@ def summarize_queue(result: QueueResult) -> dict[str, float]:
     reviewed_delay = alerts.loc[done, "delay"]
     fraud_delay = alerts.loc[done & frauds, "delay"]
     return {
-        "capacity": float(result.capacity),
+        "capacity": result.capacity,
         "alerts": float(len(alerts)),
         "reviewed": float(done.sum()),
         "unreviewed": float((~done).sum()),
@@ -220,4 +262,4 @@ def _stat(values: pd.Series, name: str) -> float:
     return float(getattr(values, name)())
 
 
-__all__ = ["QueueResult", "simulate_queue", "summarize_queue"]
+__all__ = ["QueueResult", "simulate_queue", "step_capacity", "summarize_queue"]
