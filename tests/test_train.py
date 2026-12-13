@@ -185,6 +185,16 @@ def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
     paths = save_artifacts(result, config, tmp_path / "out", synthetic=True)
     metrics = json.loads(paths["metrics"].read_text())
     assert metrics["capacity"]["k"] == capacity["k"]
+    # The default config compares the flat budget with an alert-matched profile
+    profiles = {row["profile"]: row for row in metrics["capacity"]["profiles"]}
+    assert set(profiles) <= {"flat", "alert_matched"}
+    assert profiles["flat"]["mean_backlog"] == pytest.approx(queue["mean_backlog"])
+    assert {row["daily_budget"] for row in profiles.values()} == {72}
+
+    raw["evaluation"]["review_capacity_profile"] = [1.0] * 12 + [3.0] * 12
+    path.write_text(yaml.safe_dump(raw))
+    operator = run_training(df, load_config(path)).capacity["profiles"]
+    assert [row["profile"] for row in operator] == ["flat", "operator"]
 
 
 def test_missing_data_file_reports_instructions(config_path: Path) -> None:

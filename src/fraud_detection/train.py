@@ -23,7 +23,9 @@ shift of every feature and of the score from validation to test,
 ``test_intervals.csv`` with block bootstrap intervals of the test metrics (when
 ``evaluation.bootstrap_resamples`` is positive), the top-k-per-step alert
 cap and the first-in, first-out review queue of the test alerts in
-``metrics.json`` (when ``evaluation.review_capacity`` is set), the
+``metrics.json`` (when ``evaluation.review_capacity`` is set, with the flat
+budget compared with an hour-of-day profile when
+``evaluation.review_capacity_profile`` is also set), the
 label-free EM estimate of the test fraud rate next to the observed rate in
 ``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
 test cost of the fixed validation threshold against the Bayes rule adapted to
@@ -87,6 +89,10 @@ from fraud_detection.evaluation.calibration import (
     plot_reliability,
 )
 from fraud_detection.evaluation.capacity import evaluate_capacity, select_capacity
+from fraud_detection.evaluation.capacity_profile import (
+    alert_matched_weights,
+    compare_profiles,
+)
 from fraud_detection.evaluation.cost_curves import (
     cost_curve,
     cost_curve_summary,
@@ -313,7 +319,7 @@ def _capacity_policy(
         evaluation.cost_false_negative,
         min_score=threshold,
     )
-    return {
+    policy = {
         "budget": choice.budget,
         "k": choice.k,
         "min_score": threshold,
@@ -345,6 +351,48 @@ def _capacity_policy(
             )
         ),
     }
+    if evaluation.review_capacity_profile is not None:
+        policy["profiles"] = _capacity_profiles(
+            split, folds, validation_scores, test_scores, threshold, config
+        )
+    return policy
+
+
+def _profile_weights(
+    split: TimeSplit, validation_scores: Any, threshold: float, config: Config
+) -> dict[str, Any]:
+    profile = config.evaluation.review_capacity_profile
+    if profile is None:
+        return {}
+    if not isinstance(profile, str):
+        return {"operator": np.asarray(profile, dtype="float64")}
+    alerts = np.asarray(validation_scores, dtype="float64") >= threshold
+    if not alerts.any():
+        return {}
+    steps = split.validation[config.data.time_column].to_numpy()
+    return {"alert_matched": alert_matched_weights(steps, alerts)}
+
+
+def _capacity_profiles(
+    split: TimeSplit,
+    folds: ModelingFolds,
+    validation_scores: Any,
+    test_scores: Any,
+    threshold: float,
+    config: Config,
+) -> list[dict[str, Any]]:
+    evaluation = config.evaluation
+    table = compare_profiles(
+        folds.y_test.to_numpy(),
+        np.asarray(test_scores, dtype="float64"),
+        split.test[config.data.time_column].to_numpy(),
+        split.test["amount"].to_numpy(),
+        threshold,
+        evaluation.review_capacity,
+        _profile_weights(split, validation_scores, threshold, config),
+        evaluation,
+    )
+    return table.to_dict("records")
 
 
 def _audit(

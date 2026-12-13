@@ -121,6 +121,23 @@ def test_audit_settings_validated(raw_config: dict, key: str, value: object) -> 
         config_from_dict(raw)
 
 
+@pytest.mark.parametrize(
+    "profile", ["shifts", [1.0] * 23, [1.0] * 23 + [-1.0], [0] * 24, [True] * 24]
+)
+def test_capacity_profile_validated(raw_config: dict, profile: object) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"]["review_capacity_profile"] = profile
+    with pytest.raises(ConfigError, match="review_capacity_profile"):
+        config_from_dict(raw)
+
+
+def test_capacity_profile_weights_become_a_tuple(raw_config: dict) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"]["review_capacity_profile"] = [1] * 24
+    profile = config_from_dict(raw).evaluation.review_capacity_profile
+    assert profile == (1,) * 24
+
+
 def test_audit_can_be_disabled(raw_config: dict) -> None:
     raw = deepcopy(raw_config)
     raw["evaluation"]["audit_sample_size"] = None

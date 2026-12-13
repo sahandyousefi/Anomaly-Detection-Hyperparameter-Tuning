@@ -72,6 +72,18 @@ QUEUE_ROWS: dict[str, str] = {
     "max_exposed_fraud_amount": "Maximum fraud amount waiting",
     "unreviewed_fraud_amount": "Fraud amount unreviewed at the end",
 }
+PROFILE_ROWS: tuple[str, ...] = (
+    "min_hourly_capacity",
+    "max_hourly_capacity",
+    "recall",
+    "precision",
+    "normalized_cost",
+    "mean_backlog",
+    "max_backlog",
+    "mean_delay",
+    "p90_delay",
+    "unreviewed",
+)
 CAPACITY_METRICS: tuple[str, ...] = (
     "alerts_per_step",
     "capped_steps",
@@ -245,7 +257,23 @@ def capacity_section(capacity: dict[str, Any]) -> str:
     section = intro + markdown_table(table)
     if "queue" in capacity:
         section += "\n" + queue_section(capacity["queue"])
+    if capacity.get("profiles"):
+        section += "\n" + profile_section(capacity["profiles"])
     return section
+
+
+def profile_section(profiles: list[dict[str, Any]]) -> str:
+    """Capped rule and review queue under each hour-of-day capacity profile."""
+    table = pd.DataFrame(profiles).set_index("profile")[list(PROFILE_ROWS)]
+    intro = (
+        "Every profile has the same daily budget and the same threshold; only "
+        "the allocation of reviews over the hours of the day differs. "
+        "`alert_matched` follows the validation alerts per hour, and "
+        "`operator` uses the configured weights. Recall, precision, and "
+        "normalised cost refer to the capped rule; backlog, delay, and "
+        "unreviewed alerts refer to the review queue.\n\n"
+    )
+    return intro + markdown_table(table.astype(float))
 
 
 def queue_section(queue: dict[str, Any]) -> str:

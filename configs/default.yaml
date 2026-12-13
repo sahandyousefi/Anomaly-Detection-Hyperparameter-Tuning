@@ -62,6 +62,10 @@ evaluation:
   # Alerts the review team can work per hourly step; null disables the
   # top-k-per-step policy. The figure is an assumption, not a PaySim quantity.
   review_capacity: null
+  # Hour-of-day allocation of the same daily review budget, compared with the
+  # flat budget when review_capacity is set: alert_matched, a list of 24
+  # weights, or null.
+  review_capacity_profile: alert_matched
   # Unflagged test rows audited at random to estimate recall without the
   # labels of the other unflagged rows; null disables the audit. The size is
   # an assumed audit budget, not a PaySim quantity.

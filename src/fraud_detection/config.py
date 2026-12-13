@@ -136,6 +136,11 @@ class EvaluationConfig:
     ``review_capacity``, when set, is the number of alerts that can be reviewed
     per step; training then also evaluates the top-k-per-step policy of
     :mod:`fraud_detection.evaluation.capacity` under that budget.
+    ``review_capacity_profile``, which applies only when ``review_capacity``
+    is set, compares the flat budget with an hour-of-day profile of the same daily
+    budget: ``"alert_matched"`` follows the validation alerts per hour, and
+    24 non-negative weights give an operator profile (see
+    :mod:`fraud_detection.evaluation.capacity_profile`).
     ``audit_sample_size``, when set, is the number of unflagged test rows
     audited at random in ``audit_strata`` score strata; training then
     estimates the recall of the threshold from the alerts and the audit alone
@@ -153,6 +158,7 @@ class EvaluationConfig:
     bootstrap_resamples: int = 0
     confidence_level: float = 0.95
     review_capacity: int | None = None
+    review_capacity_profile: str | tuple[float, ...] | None = None
     audit_sample_size: int | None = None
     audit_strata: int = 4
     audit_target_half_width: float | None = None
@@ -178,6 +184,7 @@ class EvaluationConfig:
             or self.review_capacity < 1
         ):
             raise ConfigError("review_capacity must be a positive integer or null.")
+        self._check_capacity_profile()
         if self.audit_sample_size is not None and (
             isinstance(self.audit_sample_size, bool)
             or not isinstance(self.audit_sample_size, int)
@@ -194,6 +201,32 @@ class EvaluationConfig:
             0 < self.audit_target_half_width < 1
         ):
             raise ConfigError("audit_target_half_width must be in (0, 1) or null.")
+
+    def _check_capacity_profile(self) -> None:
+        profile = self.review_capacity_profile
+        if profile is None:
+            return
+        if isinstance(profile, str):
+            if profile != "alert_matched":
+                raise ConfigError(
+                    "review_capacity_profile must be 'alert_matched', 24 weights, "
+                    "or null."
+                )
+            return
+        weights = tuple(profile)
+        if (
+            len(weights) != 24
+            or not all(
+                isinstance(w, int | float) and not isinstance(w, bool) and w >= 0
+                for w in weights
+            )
+            or sum(weights) <= 0
+        ):
+            raise ConfigError(
+                "review_capacity_profile weights must be 24 non-negative numbers, "
+                "not all zero."
+            )
+        object.__setattr__(self, "review_capacity_profile", weights)
 
 
 @dataclass(frozen=True)

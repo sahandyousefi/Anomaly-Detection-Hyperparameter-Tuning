@@ -146,6 +146,27 @@ def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) 
     report = build_report(tmp_path)
     assert "first-in, first-out queue and 4 are reviewed per step" in report
     assert "| Maximum delay | 3 |" in report
+    assert "hour-of-day" not in report.lower()
+    row = {
+        "min_hourly_capacity": 4.0,
+        "max_hourly_capacity": 4.0,
+        "recall": 0.5,
+        "precision": 0.8,
+        "normalized_cost": 0.6,
+        "mean_backlog": 3.0,
+        "max_backlog": 9.0,
+        "mean_delay": 1.25,
+        "p90_delay": 3.0,
+        "unreviewed": 2.0,
+    }
+    metrics["capacity"]["profiles"] = [
+        {"profile": "flat", **row},
+        {"profile": "alert_matched", **row, "mean_backlog": 1.5},
+    ]
+    (tmp_path / "metrics.json").write_text(json.dumps(metrics))
+    report = build_report(tmp_path)
+    assert "allocation of reviews over the hours of the day" in report
+    assert "| alert_matched | 4 | 4 | 0.5 |" in report
 
 
 def _retraining_outputs(directory: Path) -> Path:
