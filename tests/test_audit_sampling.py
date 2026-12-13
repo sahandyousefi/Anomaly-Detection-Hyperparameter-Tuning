@@ -8,7 +8,10 @@ from fraud_detection.evaluation.audit_sampling import (
     audit_report,
     draw_audit_sample,
     estimate_missed_frauds,
+    pilot_rates,
     recall_interval,
+    recall_target_se,
+    required_sample_size,
     score_strata,
 )
 
@@ -187,3 +190,85 @@ def test_audit_report_validates_inputs():
         audit_report([0, 1], [0.1], [0, 1], sample_size=2)
     with pytest.raises(ValueError, match="allocation"):
         audit_report([0, 1], [0.1, 0.9], [0, 1], sample_size=2, allocation="x")
+
+
+def test_pilot_rates_are_shrunk_away_from_zero():
+    rates = pilot_rates([0, 0, 1, 0, 0], [0, 0, 1, 1, 1], n_strata=3)
+    assert rates == pytest.approx([0.5 / 3, 1.5 / 4, 0.5])
+
+
+def test_recall_target_se_matches_the_delta_method():
+    se = recall_target_se(alert_frauds=40, missed_total=10, half_width=0.05)
+    # se(R) = F / (F + T)^2 * se(T), and z * se(R) equals the half-width
+    assert 1.959964 * 40 / 50**2 * se == pytest.approx(0.05)
+    with pytest.raises(ValueError, match="confirmed alert"):
+        recall_target_se(0, 10, 0.05)
+
+
+def test_required_size_matches_the_neyman_variance():
+    sizes = np.array([4000, 3000, 2000, 1000])
+    rates = np.array([0.001, 0.004, 0.01, 0.05])
+    n = required_sample_size(sizes, rates, target_se=5.0, min_per_stratum=0)
+    s2 = sizes / (sizes - 1) * rates * (1 - rates)
+    alloc = sizes * np.sqrt(s2) / np.sum(sizes * np.sqrt(s2))
+
+    def variance(total: float) -> float:
+        n_h = total * alloc
+        return float(np.sum(sizes**2 * (1 - n_h / sizes) * s2 / n_h))
+
+    assert variance(n) <= 25.0 < variance(n - 1)
+
+
+def test_neyman_plan_is_smaller_than_proportional_and_shrinks_with_the_target():
+    sizes = np.array([4000, 3000, 2000, 1000])
+    rates = np.array([0.001, 0.004, 0.01, 0.05])
+    neyman = required_sample_size(sizes, rates, 5.0)
+    proportional = required_sample_size(sizes, rates, 5.0, "proportional")
+    assert neyman < proportional
+    assert required_sample_size(sizes, rates, 10.0) < neyman
+
+
+def test_required_size_is_bounded_by_the_floors_and_the_population():
+    sizes = np.array([50, 50])
+    assert required_sample_size(sizes, [0.0, 0.0], 1.0) == 4
+    assert required_sample_size(sizes, [0.3, 0.5], 1e-6) == 100
+    with pytest.raises(ValueError, match="positive"):
+        required_sample_size(sizes, [0.1, 0.1], 0.0)
+
+
+def test_planned_size_reaches_the_target_standard_error():
+    rng = np.random.default_rng(11)
+    sizes = np.array([6000, 3000, 1000])
+    rates = np.array([0.002, 0.01, 0.04])
+    y = np.concatenate(
+        [rng.random(n) < p for n, p in zip(sizes, rates, strict=True)]
+    ).astype(int)
+    strata = np.repeat(np.arange(3), sizes)
+    std = np.sqrt(sizes / (sizes - 1) * rates * (1 - rates))
+    n = required_sample_size(sizes, rates, target_se=6.0)
+    alloc = allocate_sample(sizes, n, stratum_std=std)
+    totals = []
+    for _ in range(400):
+        picked = draw_audit_sample(strata, alloc, rng)
+        totals.append(estimate_missed_frauds(y[picked], strata[picked], sizes).total)
+    assert np.std(totals) == pytest.approx(6.0, rel=0.15)
+
+
+def test_audit_report_plans_the_next_audit():
+    y, scores = _population(5000, seed=7)
+    flagged = (scores >= 0.9).astype(int)
+    loose = audit_report(
+        y, scores, flagged, sample_size=500, seed=8, target_half_width=0.1
+    )
+    tight = audit_report(
+        y, scores, flagged, sample_size=500, seed=8, target_half_width=0.02
+    )
+    assert loose["target_half_width"] == 0.1
+    assert 2 * loose["strata"] <= loose["planned_audit_size"]
+    assert loose["planned_audit_size"] <= tight["planned_audit_size"]
+    assert tight["planned_audit_size"] <= loose["unflagged"]
+    assert "planned_audit_size" not in audit_report(
+        y, scores, flagged, sample_size=500, seed=8
+    )
+    with pytest.raises(ValueError, match="target_half_width"):
+        audit_report(y, scores, flagged, sample_size=500, target_half_width=1.5)

@@ -35,6 +35,27 @@ anticipate :math:`S_h` and audits the upper strata more densely than a simple
 random sample would. Every stratum receives at least two rows so that
 :math:`s_h^2` is defined.
 
+The audit size needed for a given precision follows from the same variance
+(Cochran, 1977, sec. 5.9). With :math:`S_h^2 = N_h p_h (1 - p_h) / (N_h - 1)`
+for an anticipated fraud rate :math:`p_h` in stratum :math:`h` and a target
+variance :math:`V` of :math:`\hat{T}`, the sizes are
+
+.. math::
+
+    n_{\mathrm{Neyman}} = \frac{\bigl(\sum_h N_h S_h\bigr)^2}
+        {V + \sum_h N_h S_h^2}, \qquad
+    n_{\mathrm{prop}} = \frac{N \sum_h N_h S_h^2}{V + \sum_h N_h S_h^2}.
+
+A target half-width :math:`e` of the recall interval is converted to
+:math:`V` by the delta method: since
+:math:`|\partial R / \partial T| = F_A / (F_A + T)^2`, the condition
+:math:`z \, \mathrm{se}(\hat{R}) \le e` holds when
+:math:`\mathrm{se}(\hat{T}) \le e (F_A + T)^2 / (z F_A)`. The rates
+:math:`p_h` and the total :math:`T` come from a pilot audit, with
+:math:`p_h = (x_h + 1/2) / (n_h + 1)` for :math:`x_h` frauds in
+:math:`n_h` audited rows, so that a stratum without audited frauds is not
+planned with zero variance.
+
 The normal interval relies on a large-sample approximation that is poor when
 the audit finds few frauds; with none found, :math:`\widehat{\mathrm{se}} = 0`
 and the interval collapses to the point estimate. The count of audited frauds
@@ -346,6 +367,127 @@ def recall_interval(
     return recall(estimate.total), recall(upper_total), recall(lower_total)
 
 
+def pilot_rates(
+    y_audit: ArrayLike, audit_strata: ArrayLike, n_strata: int
+) -> np.ndarray:
+    """Fraud rate per stratum from a pilot audit, shrunk away from zero.
+
+    Parameters
+    ----------
+    y_audit
+        Binary labels of the audited rows.
+    audit_strata
+        Stratum index of each audited row.
+    n_strata
+        Number of strata.
+
+    Returns
+    -------
+    numpy.ndarray
+        :math:`(x_h + 1/2) / (n_h + 1)` per stratum, which is 1/2 for a
+        stratum without audited rows.
+    """
+    y = np.asarray(y_audit, dtype="float64")
+    codes = np.asarray(audit_strata, dtype="int64")
+    if y.shape != codes.shape or not np.isin(y, (0, 1)).all():
+        raise ValueError("y_audit must be binary and match audit_strata in length.")
+    if len(codes) and codes.max() >= n_strata:
+        raise ValueError("audit_strata refers to a stratum beyond n_strata.")
+    counts = np.bincount(codes, minlength=n_strata)
+    frauds = np.bincount(codes, weights=y, minlength=n_strata)
+    return (frauds + 0.5) / (counts + 1.0)
+
+
+def recall_target_se(
+    alert_frauds: int,
+    missed_total: float,
+    half_width: float,
+    confidence: float = 0.95,
+) -> float:
+    r"""Standard error of the missed-fraud total that gives a recall half-width.
+
+    Parameters
+    ----------
+    alert_frauds
+        Frauds confirmed among the alerts, :math:`F_A`, at least 1.
+    missed_total
+        Anticipated number of missed frauds, :math:`T`.
+    half_width
+        Target half-width of the recall interval, in (0, 1).
+    confidence
+        Nominal coverage of the interval.
+
+    Returns
+    -------
+    float
+        Largest :math:`\mathrm{se}(\hat{T})` meeting the target to first
+        order.
+    """
+    if alert_frauds < 1:
+        raise ValueError("Planning on recall needs at least one confirmed alert.")
+    if missed_total < 0:
+        raise ValueError("missed_total must be non-negative.")
+    if not 0 < half_width < 1:
+        raise ValueError("half_width must lie strictly between 0 and 1.")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must lie strictly between 0 and 1.")
+    z = float(norm.ppf((1 + confidence) / 2))
+    return half_width * (alert_frauds + missed_total) ** 2 / (z * alert_frauds)
+
+
+def required_sample_size(
+    stratum_sizes: ArrayLike,
+    stratum_rates: ArrayLike,
+    target_se: float,
+    allocation: str = "neyman",
+    min_per_stratum: int = 2,
+) -> int:
+    r"""Audit size for which the missed-fraud total has a target standard error.
+
+    Parameters
+    ----------
+    stratum_sizes
+        Number of unflagged rows :math:`N_h` per stratum.
+    stratum_rates
+        Anticipated fraud rate :math:`p_h` per stratum, such as the output of
+        :func:`pilot_rates`.
+    target_se
+        Target standard error of :math:`\hat{T}`.
+    allocation
+        ``"neyman"`` (sizes proportional to :math:`N_h S_h`) or
+        ``"proportional"``.
+    min_per_stratum
+        Floor on the audit size of each stratum, as in
+        :func:`allocate_sample`.
+
+    Returns
+    -------
+    int
+        Required total audit size, rounded up, at least the sum of the
+        per-stratum floors and at most the number of rows.
+    """
+    sizes = np.asarray(stratum_sizes, dtype="float64")
+    rates = np.asarray(stratum_rates, dtype="float64")
+    if sizes.shape != rates.shape or (sizes < 0).any():
+        raise ValueError("stratum_sizes must be non-negative, one per rate.")
+    if ((rates < 0) | (rates > 1)).any():
+        raise ValueError("stratum_rates must lie in [0, 1].")
+    if target_se <= 0:
+        raise ValueError("target_se must be positive.")
+    if allocation not in ("neyman", "proportional"):
+        raise ValueError("allocation must be 'neyman' or 'proportional'.")
+    finite = np.divide(sizes, sizes - 1, out=np.zeros_like(sizes), where=sizes > 1)
+    variances = finite * rates * (1 - rates)
+    within = float(np.sum(sizes * variances))
+    if allocation == "neyman":
+        numerator = float(np.sum(sizes * np.sqrt(variances))) ** 2
+    else:
+        numerator = float(sizes.sum()) * within
+    n = numerator / (target_se**2 + within)
+    floor = int(np.minimum(sizes, min_per_stratum).sum())
+    return int(min(max(np.ceil(n - 1e-9), floor), sizes.sum()))
+
+
 def audit_report(
     y_true: ArrayLike,
     y_score: ArrayLike,
@@ -356,6 +498,7 @@ def audit_report(
     seed: int = 0,
     min_per_stratum: int = 2,
     allocation: str = "neyman",
+    target_half_width: float | None = None,
 ) -> dict[str, float | int]:
     """Audit the unflagged rows of a fold and estimate the policy's recall.
 
@@ -386,6 +529,10 @@ def audit_report(
     allocation
         ``"neyman"`` (scores in [0, 1] anticipate the stratum standard
         deviations) or ``"proportional"``.
+    target_half_width
+        When set, the audit is also treated as a pilot, and the audit size
+        under the same strata and allocation that gives a recall interval of
+        this half-width is reported as ``planned_audit_size``.
 
     Returns
     -------
@@ -395,7 +542,9 @@ def audit_report(
         ``missed_frauds_estimate`` and its ``missed_frauds_se``,
         ``unflagged_fraud_rate``, ``recall_estimate`` with
         ``recall_lower`` and ``recall_upper``, and the
-        ``observed_missed_frauds`` and ``observed_recall``.
+        ``observed_missed_frauds`` and ``observed_recall``, followed by
+        ``target_half_width`` and ``planned_audit_size`` when a target is
+        given (NaN without a confirmed alert or an audit).
     """
     y = np.asarray(y_true)
     s = np.asarray(y_score, dtype="float64")
@@ -408,10 +557,13 @@ def audit_report(
         raise ValueError("sample_size must be at least 2.")
     if allocation not in ("neyman", "proportional"):
         raise ValueError("allocation must be 'neyman' or 'proportional'.")
+    if target_half_width is not None and not 0 < target_half_width < 1:
+        raise ValueError("target_half_width must lie strictly between 0 and 1.")
     unflagged = np.flatnonzero(~alerts)
     n_audit = min(sample_size, len(unflagged))
     alert_frauds = int(y[alerts].sum())
 
+    planned = float("nan")
     if n_audit == 0:
         estimate = MissedFraudEstimate(0.0, 0.0, 0)
         strata_used = 0
@@ -426,11 +578,19 @@ def audit_report(
         alloc = allocate_sample(sizes, n_audit, min_per_stratum, std)
         picked = draw_audit_sample(strata, alloc, np.random.default_rng(seed))
         estimate = estimate_missed_frauds(y[unflagged][picked], strata[picked], sizes)
+        if target_half_width is not None and alert_frauds > 0:
+            rates = pilot_rates(y[unflagged][picked], strata[picked], len(sizes))
+            target_se = recall_target_se(
+                alert_frauds, estimate.total, target_half_width, confidence
+            )
+            planned = required_sample_size(
+                sizes, rates, target_se, allocation, min_per_stratum
+            )
 
     recall, lower, upper = recall_interval(alert_frauds, estimate, confidence)
     observed_missed = int(y[~alerts].sum())
     positives = alert_frauds + observed_missed
-    return {
+    report: dict[str, float | int] = {
         "n": len(y),
         "flagged": int(alerts.sum()),
         "unflagged": len(unflagged),
@@ -451,3 +611,7 @@ def audit_report(
         "observed_missed_frauds": observed_missed,
         "observed_recall": alert_frauds / positives if positives else float("nan"),
     }
+    if target_half_width is not None:
+        report["target_half_width"] = target_half_width
+        report["planned_audit_size"] = planned
+    return report

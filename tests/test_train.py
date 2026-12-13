@@ -106,6 +106,7 @@ def test_audit_of_a_small_sample(config_path: Path, tmp_path: Path) -> None:
     raw = yaml.safe_load(config_path.read_text())
     raw["evaluation"]["audit_sample_size"] = 40
     raw["evaluation"]["audit_strata"] = 2
+    raw["evaluation"]["audit_target_half_width"] = 0.1
     path = tmp_path / "audit.yaml"
     path.write_text(yaml.safe_dump(raw))
     config = load_config(path)
@@ -117,6 +118,9 @@ def test_audit_of_a_small_sample(config_path: Path, tmp_path: Path) -> None:
     paths = save_artifacts(result, config, tmp_path / "out", synthetic=True)
     metrics = json.loads(paths["metrics"].read_text())
     assert metrics["audit"]["audit_size"] == 40
+    assert metrics["audit"]["target_half_width"] == 0.1
+    planned = metrics["audit"]["planned_audit_size"]
+    assert np.isnan(planned) or 4 <= planned <= result.audit["unflagged"]
 
     raw["evaluation"]["audit_sample_size"] = None
     path.write_text(yaml.safe_dump(raw))

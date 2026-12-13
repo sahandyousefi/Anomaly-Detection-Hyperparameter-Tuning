@@ -110,6 +110,8 @@ def test_review_capacity_defaults_to_none(raw_config: dict) -> None:
         ("audit_sample_size", True),
         ("audit_strata", 0),
         ("audit_strata", 2.0),
+        ("audit_target_half_width", 0.0),
+        ("audit_target_half_width", 1.0),
     ],
 )
 def test_audit_settings_validated(raw_config: dict, key: str, value: object) -> None:

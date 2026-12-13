@@ -67,6 +67,9 @@ evaluation:
   # an assumed audit budget, not a PaySim quantity.
   audit_sample_size: 2000
   audit_strata: 4
+  # Half-width of the recall interval used to plan the next audit size from
+  # this audit; null disables the planning.
+  audit_target_half_width: 0.05
 
 # Optuna search for `fraud-detection tune`. Model params above are held fixed
 # unless the search space samples them; n_estimators is only an upper bound

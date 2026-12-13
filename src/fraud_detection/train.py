@@ -365,6 +365,7 @@ def _audit(
         confidence=evaluation.confidence_level,
         seed=config.seed,
         allocation="neyman" if in_unit else "proportional",
+        target_half_width=evaluation.audit_target_half_width,
     )
 
 

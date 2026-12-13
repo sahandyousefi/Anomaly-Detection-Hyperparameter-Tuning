@@ -140,6 +140,9 @@ class EvaluationConfig:
     audited at random in ``audit_strata`` score strata; training then
     estimates the recall of the threshold from the alerts and the audit alone
     (see :mod:`fraud_detection.evaluation.audit_sampling`).
+    ``audit_target_half_width``, when set, treats that audit as a pilot and
+    also reports the audit size that would give a recall interval of this
+    half-width.
     """
 
     threshold_strategy: ThresholdStrategy = "cost"
@@ -152,6 +155,7 @@ class EvaluationConfig:
     review_capacity: int | None = None
     audit_sample_size: int | None = None
     audit_strata: int = 4
+    audit_target_half_width: float | None = None
 
     def __post_init__(self) -> None:
         if self.threshold_strategy not in get_args(ThresholdStrategy):
@@ -186,6 +190,10 @@ class EvaluationConfig:
             or self.audit_strata < 1
         ):
             raise ConfigError("audit_strata must be a positive integer.")
+        if self.audit_target_half_width is not None and not (
+            0 < self.audit_target_half_width < 1
+        ):
+            raise ConfigError("audit_target_half_width must be in (0, 1) or null.")
 
 
 @dataclass(frozen=True)

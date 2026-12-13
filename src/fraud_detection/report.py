@@ -114,7 +114,10 @@ AUDIT_ROWS: dict[str, str] = {
     "recall_upper": "Upper end of the recall interval",
     "observed_missed_frauds": "Observed missed frauds",
     "observed_recall": "Observed recall",
+    "target_half_width": "Target half-width of the recall interval",
+    "planned_audit_size": "Audit size planned for the target",
 }
+PLANNING_ROWS: tuple[str, ...] = ("target_half_width", "planned_audit_size")
 DRIFT_ROWS = 10
 FIGURES: dict[str, str] = {
     "precision_recall": "Precision-recall curve of the test fold",
@@ -299,6 +302,7 @@ def audit_section(audit: dict[str, Any]) -> str:
     lines += [
         f"| {label} | {_format_value(audit.get(key))} |"
         for key, label in AUDIT_ROWS.items()
+        if key in audit or key not in PLANNING_ROWS
     ]
     note = (
         "Only the labels of the alerts and of a stratified random sample of "
@@ -306,7 +310,10 @@ def audit_section(audit: dict[str, Any]) -> str:
         "estimated by the Horvitz-Thompson estimator, and the interval at "
         f"confidence {_format_value(audit.get('confidence'))} is a normal "
         "approximation. The observed values use every test label and are "
-        "available offline only.\n\n"
+        "available offline only. The planned size, when shown, treats this "
+        "audit as a pilot and gives the audit size under the same strata and "
+        "allocation whose recall interval has the target half-width, to first "
+        "order.\n\n"
     )
     return note + "\n".join(lines) + "\n"
 
