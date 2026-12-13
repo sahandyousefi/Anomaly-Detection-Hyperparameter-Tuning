@@ -17,7 +17,8 @@ resolved feature list, ``metrics.json`` with validation and test results,
 ``split_summary.csv``, ``test_scores.csv`` with the step, label, score, and
 alert decision of every test row (the input of ``fraud-detection
 compare-runs``), ``test_segments.csv`` with test metrics by transaction
-type, amount band, and account history, ``validation_test_drift.csv`` with the
+type, amount band, account history, and presence of the accounts in the
+training fold, ``validation_test_drift.csv`` with the
 shift of every feature and of the score from validation to test,
 ``test_intervals.csv`` with block bootstrap intervals of the test metrics (when
 ``evaluation.bootstrap_resamples`` is positive), the top-k-per-step alert
@@ -433,7 +434,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
     segments = segment_metrics(
         folds.y_test,
         test_scores,
-        segment_frame(split.test),
+        segment_frame(split.test, split.train),
         choice.threshold,
         evaluation.cost_false_positive,
         evaluation.cost_false_negative,

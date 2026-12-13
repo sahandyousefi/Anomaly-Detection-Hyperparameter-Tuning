@@ -14,6 +14,7 @@ from fraud_detection.evaluation.segments import (
     amount_band,
     segment_frame,
     segment_metrics,
+    training_overlap,
 )
 from fraud_detection.features.build import build_features
 
@@ -28,6 +29,21 @@ def test_account_history_levels() -> None:
     history = account_history(pd.Series([0, 3, 0, 2]), pd.Series([0, 0, 1, 5]))
     assert history.tolist() == ["none", "orig_only", "dest_only", "both"]
     assert list(history.cat.categories) == list(HISTORY_LEVELS)
+
+
+def test_training_overlap_counts_either_role_as_seen() -> None:
+    training = pd.DataFrame({"nameOrig": ["C1", "C2"], "nameDest": ["C3", "M1"]})
+    test = pd.DataFrame(
+        {
+            "nameOrig": ["C9", "C3", "C8", "C2"],
+            "nameDest": ["C7", "C6", "C1", "M1"],
+        },
+        index=[10, 11, 12, 13],
+    )
+    overlap = training_overlap(test, training)
+    assert overlap.tolist() == ["none", "orig_only", "dest_only", "both"]
+    assert list(overlap.cat.categories) == list(HISTORY_LEVELS)
+    assert overlap.index.tolist() == [10, 11, 12, 13]
 
 
 @pytest.fixture
@@ -45,6 +61,23 @@ def test_segment_frame_covers_every_row(scored_table) -> None:
     assert list(segments.columns) == ["type", "amount_band", "account_history"]
     assert segments.notna().all().all()
     assert set(segments["type"]) <= set(table["type"].astype(str))
+
+
+def test_training_overlap_is_added_when_the_training_fold_is_given(
+    scored_table,
+) -> None:
+    table, _ = scored_table
+    cut = table["step"].quantile(0.7)
+    training, test = table[table["step"] <= cut], table[table["step"] > cut]
+    segments = segment_frame(test, training)
+
+    assert list(segments.columns)[-1] == "training_overlap"
+    assert segments["training_overlap"].notna().all()
+    # An originator that sent money in training has outgoing history later on
+    sent_in_training = test["nameOrig"].isin(training["nameOrig"])
+    seen = segments["training_overlap"].isin(["orig_only", "both"])
+    assert (seen | ~sent_in_training).all()
+    assert (test.loc[sent_in_training, "orig_prior_count"] > 0).all()
 
 
 def test_segment_counts_add_up_to_the_fold(scored_table) -> None:

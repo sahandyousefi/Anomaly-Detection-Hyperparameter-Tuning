@@ -6,7 +6,8 @@ acts on transfers above 200,000, and the point-in-time account aggregates are
 undefined for an account's first transaction. Each of these defines a segment
 in which the model may behave differently from the fold as a whole.
 
-Three segmentations are reported:
+Three segmentations are always reported, and a fourth when the training fold
+is given:
 
 ``type``
     The raw transaction type.
@@ -17,6 +18,14 @@ Three segmentations are reported:
     Whether the originator and the destination had any earlier transaction in
     the log at the time of the current one (``none``, ``orig_only``,
     ``dest_only``, ``both``).
+``training_overlap``
+    Whether the originator and the destination appear anywhere in the
+    training fold, with the same four levels. Account history counts every
+    earlier row, including validation and earlier test rows, whereas this
+    segmentation isolates accounts the model was fitted on. A mule account
+    that receives frauds on both sides of the fold boundary falls in
+    ``dest_only`` or ``both``, so a gap between these cells and ``none``
+    measures how much test performance rests on accounts seen in training.
 
 Every cell reports its size and its number of frauds next to the metrics.
 Ranking metrics are left undefined in cells with fewer frauds than
@@ -113,7 +122,37 @@ def account_history(
     )
 
 
-def segment_frame(table: pd.DataFrame) -> pd.DataFrame:
+def training_overlap(table: pd.DataFrame, training: pd.DataFrame) -> pd.Series:
+    """Which side of each transaction appears in the training fold.
+
+    An account counts as seen when it appears in the training fold as either
+    originator or destination.
+
+    Parameters
+    ----------
+    table
+        Rows with ``nameOrig`` and ``nameDest``, such as the test fold.
+    training
+        Training fold with the same columns.
+
+    Returns
+    -------
+    pandas.Series
+        Categorical with the levels in :data:`HISTORY_LEVELS`.
+    """
+    seen = pd.Index(pd.concat([training["nameOrig"], training["nameDest"]]).unique())
+    in_orig = table["nameOrig"].isin(seen).to_numpy()
+    in_dest = table["nameDest"].isin(seen).to_numpy()
+    codes = in_orig.astype(int) + 2 * in_dest.astype(int)
+    return pd.Series(
+        pd.Categorical.from_codes(codes, categories=list(HISTORY_LEVELS)),
+        index=table.index,
+    )
+
+
+def segment_frame(
+    table: pd.DataFrame, training: pd.DataFrame | None = None
+) -> pd.DataFrame:
     """Segment labels of each row of a feature table.
 
     Parameters
@@ -121,13 +160,18 @@ def segment_frame(table: pd.DataFrame) -> pd.DataFrame:
     table
         Rows with ``type``, ``amount``, ``orig_prior_count``, and
         ``dest_prior_count``, such as the test fold of the feature table.
+    training
+        Training fold with ``nameOrig`` and ``nameDest``. When given, the
+        ``training_overlap`` segmentation is added, and ``table`` must also
+        carry both columns.
 
     Returns
     -------
     pandas.DataFrame
-        Columns ``type``, ``amount_band``, and ``account_history``.
+        Columns ``type``, ``amount_band``, and ``account_history``, followed
+        by ``training_overlap`` when ``training`` is given.
     """
-    return pd.DataFrame(
+    frame = pd.DataFrame(
         {
             "type": table["type"].astype(str),
             "amount_band": amount_band(table["amount"]),
@@ -137,6 +181,9 @@ def segment_frame(table: pd.DataFrame) -> pd.DataFrame:
         },
         index=table.index,
     )
+    if training is not None:
+        frame["training_overlap"] = training_overlap(table, training)
+    return frame
 
 
 def _cell_metrics(
@@ -246,4 +293,5 @@ __all__ = [
     "amount_band",
     "segment_frame",
     "segment_metrics",
+    "training_overlap",
 ]

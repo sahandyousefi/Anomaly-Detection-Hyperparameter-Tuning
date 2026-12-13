@@ -62,6 +62,7 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
         "type",
         "amount_band",
         "account_history",
+        "training_overlap",
     }
     assert set(result.drift.index) == {*result.features, "score"}
     assert result.drift["psi"].ge(0).all()
