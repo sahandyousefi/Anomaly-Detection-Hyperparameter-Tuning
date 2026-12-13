@@ -155,6 +155,19 @@ Phase 14 trains on one evasion edit and tests on the same edit, which is the mos
 Every stress test so far applies one edit to all fraud events and reports the share still detected, which describes a fraudster who uses a fixed strategy. A fraudster who can probe the detector chooses, for each theft, the cheapest edit that avoids an alert, so the relevant quantity is the share of events that no edit in a budget can hide. The augmentation grid is also limited to splitting and spreading, the balance-residual ablation recommended in the model card has to be run by hand, and the evasion tables are not part of the run report. This phase adds a per-event best response, extends augmentation to delayed cash-outs, generalises the feature ablation, and brings the robustness results into the report.
 
 
+## Phase 17: Adaptive adversary, mule chains, and review operations
+
+Several limitations stated in the methodology remain open. The best response is computed against a fixed model, and no experiment lets the adversary respond to the augmented model. Event pairing and the evasion edits assume that every theft passes through one receiving account, whereas real mule networks chain several accounts. The audit estimate is reported for a given sample size, with no rule for choosing that size, and review capacity is constant across the hours of the day. The test metrics also do not separate accounts the model saw in training from new ones, which matters because the same mule account can appear on both sides of a fold boundary.
+
+- [ ] Training-overlap segmentation: test metrics by whether the originator and the destination appeared in the training fold, added to `test_segments.csv`, to separate the detection of new accounts from accounts seen in training
+- [ ] Audit sample-size planning: the audit size needed for a target half-width of the recall interval, from the stratified Horvitz-Thompson variance with a pilot estimate of the missed-fraud rate per stratum (Cochran, 1977), with Neyman allocation across strata
+- [ ] Shift-dependent review capacity: an hour-of-day capacity profile with the same daily budget in the capped rule and the review queue, compared with the flat budget on recall, backlog, and review delay
+- [ ] Mule-chain evasion: route each fraudulent transfer through $k$ intermediate accounts before the cash-out, rebuild point-in-time features, extend event pairing to chains, and report event recall per $k$
+- [ ] Iterated best response, part 1: alternate between the best response of the training-fold fraud events against the current model and a refit with those edits added as augmentation copies, for $R$ rounds
+- [ ] Iterated best response, part 2: command reporting test event recall under the best response after each round, with a paired bootstrap interval against round 0
+- [ ] `docs/methodology.md`, model card, and README sections on the training-overlap segments, audit planning, the capacity profile, mule chains, and the iterated best response, with their assumptions; README limitations brought up to date
+
+
 ## Requires the PaySim file
 
 These items need the real dataset, which is not available in CI. They are run locally and are not part of the ordered phases.
