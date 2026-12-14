@@ -23,6 +23,13 @@ The stolen amount of an event is the total of its transfer rows, or of its
 cash-out rows when it has no transfer in the fold. Pairing relies on the
 simulator's two-hop pattern; on a log without that pattern every fraudulent
 row is an event of its own and the event metrics reduce to row metrics.
+
+Mule networks route stolen funds through several intermediate accounts before
+the cash-out. With ``chains=True``, :func:`fraud_events` also links a
+fraudulent transfer to a fraudulent transfer sent by its receiving account in
+the same step, so a chain victim, :math:`I_1, \dots, I_k`, mule, cash-out
+forms one event. The stolen amount of :func:`event_report` then counts every
+hop of the chain, so ``amount_recall`` is only meaningful without chains.
 """
 
 from __future__ import annotations
@@ -32,14 +39,45 @@ import math
 import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 
 TRANSFER = "TRANSFER"
 CASH_OUT = "CASH_OUT"
 NO_EVENT = -1
 
 
+def _hop_pairs(
+    df: pd.DataFrame, inflows: np.ndarray, outflows: np.ndarray, time_column: str
+) -> pd.DataFrame:
+    """Pair inflows of an account with its outflows in the same step, in row order."""
+    positions = np.arange(len(df))
+    steps = df[time_column].to_numpy()
+    incoming = pd.DataFrame(
+        {
+            "inflow": positions[inflows],
+            "step": steps[inflows],
+            "account": df["nameDest"].to_numpy()[inflows],
+        }
+    )
+    outgoing = pd.DataFrame(
+        {
+            "outflow": positions[outflows],
+            "step": steps[outflows],
+            "account": df["nameOrig"].to_numpy()[outflows],
+        }
+    )
+    keys = ["step", "account"]
+    incoming["k"] = incoming.groupby(keys).cumcount()
+    outgoing["k"] = outgoing.groupby(keys).cumcount()
+    return incoming.merge(outgoing, on=[*keys, "k"])
+
+
 def fraud_events(
-    df: pd.DataFrame, target: str = "isFraud", time_column: str = "step"
+    df: pd.DataFrame,
+    target: str = "isFraud",
+    time_column: str = "step",
+    chains: bool = False,
 ) -> pd.Series:
     """Fraud event of every row.
 
@@ -57,6 +95,13 @@ def fraud_events(
         Binary label column.
     time_column
         Step column.
+    chains
+        Also pair a fraudulent transfer with a fraudulent transfer sent by
+        its receiving account in the same step, so that the hops of a mule
+        chain and its final cash-out form one event. A receiving account's
+        outgoing transfers and cash-outs are then paired with its incoming
+        transfers together, in row order; a transfer to the sender's own
+        account is never an outgoing hop.
 
     Returns
     -------
@@ -67,32 +112,22 @@ def fraud_events(
     """
     fraud = df[target].to_numpy() == 1
     types = df["type"].astype(str).to_numpy()
-    positions = np.arange(len(df))
-    transfers = pd.DataFrame(
-        {
-            "transfer": positions[fraud & (types == TRANSFER)],
-            "step": df[time_column].to_numpy()[fraud & (types == TRANSFER)],
-            "account": df["nameDest"].to_numpy()[fraud & (types == TRANSFER)],
-        }
+    outflows = types == CASH_OUT
+    if chains:
+        # A transfer to the sender's own account moves nothing along a chain
+        onward = df["nameOrig"].to_numpy() != df["nameDest"].to_numpy()
+        outflows |= (types == TRANSFER) & onward
+    pairs = _hop_pairs(df, fraud & (types == TRANSFER), fraud & outflows, time_column)
+    n = len(df)
+    links = coo_matrix(
+        (np.ones(len(pairs)), (pairs["inflow"], pairs["outflow"])), shape=(n, n)
     )
-    cash_outs = pd.DataFrame(
-        {
-            "cash_out": positions[fraud & (types == CASH_OUT)],
-            "step": df[time_column].to_numpy()[fraud & (types == CASH_OUT)],
-            "account": df["nameOrig"].to_numpy()[fraud & (types == CASH_OUT)],
-        }
-    )
-    keys = ["step", "account"]
-    transfers["k"] = transfers.groupby(keys).cumcount()
-    cash_outs["k"] = cash_outs.groupby(keys).cumcount()
-    pairs = transfers.merge(cash_outs, on=[*keys, "k"])
+    _, component = connected_components(links, directed=False)
 
-    # Each event takes the position of its first row; a cash-out joins its transfer
-    anchor = positions.copy()
-    anchor[pairs["cash_out"].to_numpy()] = pairs["transfer"].to_numpy()
-    anchors = anchor[fraud]
-    _, event = np.unique(anchors, return_inverse=True)
-    events = np.full(len(df), NO_EVENT, dtype="int64")
+    # Each event takes the position of its first row
+    first = pd.Series(np.arange(n)).groupby(component).transform("min").to_numpy()
+    _, event = np.unique(first[fraud], return_inverse=True)
+    events = np.full(n, NO_EVENT, dtype="int64")
     events[fraud] = event
     return pd.Series(events, index=df.index, name="event")
 

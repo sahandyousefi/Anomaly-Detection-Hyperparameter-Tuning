@@ -19,6 +19,11 @@ number of events for which each edit is the cheapest, the per-event choice is
 written to ``evasion_best_response_events.csv``, and the event recall under
 the best response is stored in the run file.
 
+The ``mule-chain`` strategy routes every fraudulent test transfer through
+:math:`k` intermediate accounts before its receiving account
+(:func:`fraud_detection.evaluation.evasion.route_through_mules`), with one row
+per :math:`k`; the hops keep the event of the transfer they replace.
+
 With ``--ablate``, the stress test is repeated with the full feature set and
 with each named group disabled (``balance`` for the balance residuals,
 ``network`` for :mod:`fraud_detection.features.network`, ``window`` for the
@@ -47,6 +52,7 @@ Usage::
         --delays 0 1 6
     fraud-detection evasion --strategy best-response --parts 2 4 8 --steps 1 4 \
         --delays 0 1 6
+    fraud-detection evasion --strategy mule-chain --hops 0 1 2 4
 """
 
 from __future__ import annotations
@@ -81,6 +87,7 @@ from fraud_detection.evaluation.evasion import (
     fraud_events,
     fraud_transfers_in,
     paired_cash_outs,
+    route_through_mules,
     split_transfers,
     spread_and_delay,
     spread_parts,
@@ -99,6 +106,7 @@ STRATEGIES: dict[str, tuple[str, ...]] = {
     "spread-splitting": ("parts", "steps"),
     "spread-and-delay": ("parts", "steps", "delay"),
     "best-response": ("parts", "steps", "delay"),
+    "mule-chain": ("hops",),
 }
 _GRID_STRATEGIES = ("spread-and-delay", "best-response")
 DEFAULT_VALUES: dict[str, tuple[int, ...]] = {
@@ -107,7 +115,10 @@ DEFAULT_VALUES: dict[str, tuple[int, ...]] = {
     "spread-splitting": (2, 4, 8),
     "spread-and-delay": (4, 8),
     "best-response": (2, 4, 8),
+    "mule-chain": (0, 1, 2, 4),
 }
+# Strategies whose single parameter is not the number of parts
+_NOT_SPLITTING = ("delayed-cash-out", "mule-chain")
 DEFAULT_SPREAD_STEPS: tuple[int, ...] = (1, 2, 4)
 DEFAULT_COMBINED_DELAYS: tuple[int, ...] = (0, 1, 6)
 
@@ -324,9 +335,10 @@ def evasion_from_config(
         Key of :data:`STRATEGIES`.
     values
         Settings of the strategy parameter, one row each: the minimum number
-        of parts per fraudulent test transfer, or the cash-out delay in
-        steps. Defaults to :data:`DEFAULT_VALUES`. One part without a cap,
-        and a delay of 0, leave the log unchanged.
+        of parts per fraudulent test transfer, the cash-out delay in steps,
+        or the number of intermediate accounts of a mule chain. Defaults to
+        :data:`DEFAULT_VALUES`. One part without a cap, a delay of 0, and 0
+        intermediate accounts leave the log unchanged.
     cap
         Largest amount of a part for the splitting strategies, or ``None``.
     steps
@@ -363,6 +375,9 @@ def evasion_from_config(
     if strategy == "amount-splitting":
         edited = transfers
         logs = {m: split_transfers(df, transfers, m, cap) for m in values}
+    elif strategy == "mule-chain":
+        edited = transfers
+        logs = {k: route_through_mules(df, transfers, k) for k in values}
     elif strategy == "spread-splitting":
         edited = transfers
         logs, truncated = _spread_logs(
@@ -709,6 +724,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         f" (default: {list(DEFAULT_COMBINED_DELAYS)}).",
     )
     parser.add_argument(
+        "--hops",
+        type=int,
+        nargs="+",
+        default=None,
+        metavar="K",
+        help="Intermediate accounts per fraudulent transfer, for mule-chain"
+        f" (default: {list(DEFAULT_VALUES['mule-chain'])}).",
+    )
+    parser.add_argument(
         "--cap",
         type=float,
         default=None,
@@ -750,8 +774,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _settings(args: argparse.Namespace) -> dict[str, Any]:
-    delayed = args.strategy == "delayed-cash-out"
-    given = args.delays if delayed else args.parts
+    given = {"delayed-cash-out": args.delays, "mule-chain": args.hops}.get(
+        args.strategy, args.parts
+    )
     values = DEFAULT_VALUES[args.strategy] if given is None else tuple(given)
     settings: dict[str, Any] = {STRATEGIES[args.strategy][0]: list(values)}
     if args.strategy in ("spread-splitting", *_GRID_STRATEGIES):
@@ -763,7 +788,7 @@ def _settings(args: argparse.Namespace) -> dict[str, Any]:
     if args.strategy == "best-response":
         grid = response_budget(values, tuple(settings["steps"]), tuple(delays))
         settings.update(zip(STRATEGIES[args.strategy], map(list, grid), strict=True))
-    if not delayed:
+    if args.strategy not in _NOT_SPLITTING:
         settings["cap"] = args.cap
     return settings
 

@@ -52,6 +52,21 @@ Spread splitting with a delayed cash-out
     features that recognise one edit still do so when the other is applied
     at the same time.
 
+Mule chain
+    Each fraudulent ``TRANSFER`` from victim :math:`V` to receiving account
+    :math:`M` is replaced by :math:`k + 1` transfers of the same amount in
+    the same step, :math:`V \to I_1 \to \dots \to I_k \to M`, through
+    :math:`k` intermediate accounts that appear nowhere else in the log. The
+    first hop keeps the victim's balance columns and the last hop keeps the
+    receiving account's, so the ledger seen at both ends is unchanged; each
+    intermediate account receives the amount from a zero balance and sends
+    all of it on. Every hop is fraudulent and belongs to the event of the
+    transfer it replaces, and the cash-out of :math:`M` is left unchanged.
+    The intermediate accounts have no history, and a hop is invisible to the
+    point-in-time features of the other hops of its step, so the test
+    measures how far detection rests on the direct link between the victim
+    and the account that cashes out. :math:`k = 0` leaves the log unchanged.
+
 Best response
     The strategies above give every fraud event the same edit, which
     describes a fraudster with a fixed strategy. A fraudster who can probe
@@ -225,6 +240,76 @@ def split_transfers(
         change = log[new].to_numpy(dtype="float64", copy=True) - start
         log.loc[edited, old] = np.round(start + change * share_before, 2)[edited]
         log.loc[edited, new] = np.round(start + change * share_after, 2)[edited]
+    return PerturbedLog(log, source)
+
+
+MULE_PREFIX = "CMULE"
+
+
+def mule_account(label: Any, hop: int) -> str:
+    """Name of the ``hop``-th intermediate account of the transfer ``label``.
+
+    Names start with ``C`` like PaySim customer accounts, and the underscore
+    keeps them distinct from every name in the simulator's log.
+    """
+    return f"{MULE_PREFIX}{label}_{hop}"
+
+
+def route_through_mules(
+    df: pd.DataFrame,
+    rows: pd.Index | Sequence[Any],
+    n_hops: int | pd.Series,
+) -> PerturbedLog:
+    """Route each selected transfer through a chain of intermediate accounts.
+
+    Parameters
+    ----------
+    df
+        Transactions in PaySim layout.
+    rows
+        Index labels of the transfers to route.
+    n_hops
+        Number of intermediate accounts :math:`k`, at least 0: one value for
+        all transfers, or a Series indexed by the labels of ``rows``.
+
+    Returns
+    -------
+    PerturbedLog
+        Log with :math:`k + 1` hops in place of each selected transfer, in
+        chain order and sharing its source label. Unselected rows are
+        unchanged.
+    """
+    selected = df.index.isin(pd.Index(rows))
+    if (df.loc[selected, "type"].astype(str) != TRANSFER).any():
+        raise ValueError("Only TRANSFER rows can be routed through mules.")
+    hops = np.zeros(len(df), dtype="int64")
+    hops[selected] = _per_label(n_hops, df.index[selected], "n_hops", minimum=0)
+    counts = hops + 1
+    take = np.repeat(np.arange(len(df)), counts)
+    log = df.iloc[take].reset_index(drop=True)
+    source = df.index[take]
+
+    starts = np.repeat(np.cumsum(counts) - counts, counts)
+    hop = np.arange(len(take)) - starts
+    k = hops[take]
+    amount = log["amount"].to_numpy(dtype="float64")
+    sends = (k > 0) & (hop > 0)
+    receives = (k > 0) & (hop < k)
+    labels = source.to_numpy()
+    if sends.any():
+        log.loc[sends, "nameOrig"] = [
+            mule_account(label, j)
+            for label, j in zip(labels[sends], hop[sends], strict=True)
+        ]
+        log.loc[sends, "oldbalanceOrg"] = amount[sends]
+        log.loc[sends, "newbalanceOrig"] = 0.0
+    if receives.any():
+        log.loc[receives, "nameDest"] = [
+            mule_account(label, j + 1)
+            for label, j in zip(labels[receives], hop[receives], strict=True)
+        ]
+        log.loc[receives, "oldbalanceDest"] = 0.0
+        log.loc[receives, "newbalanceDest"] = amount[receives]
     return PerturbedLog(log, source)
 
 

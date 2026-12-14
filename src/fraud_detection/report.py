@@ -152,6 +152,7 @@ EVASION_STRATEGIES: dict[str, str] = {
     "spread_splitting": "Spread splitting",
     "spread_and_delay": "Spread splitting with a delayed cash-out",
     "best_response": "Best response",
+    "mule_chain": "Mule chain",
 }
 EVASION_ABLATIONS: dict[str, str] = {
     "feature": "feature-group ablation",
@@ -168,6 +169,7 @@ EVASION_INDEX = (
     "parts",
     "steps",
     "delay",
+    "hops",
     "test_log",
     "test_parts",
     "test_steps",

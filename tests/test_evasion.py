@@ -18,7 +18,9 @@ from fraud_detection.evaluation.evasion import (
     delay_cash_outs,
     evaluate_with_detections,
     fraud_transfers_in,
+    mule_account,
     paired_cash_outs,
+    route_through_mules,
     split_transfers,
     spread_and_delay,
     spread_parts,
@@ -35,6 +37,7 @@ from fraud_detection.evasion import (
     without_group,
 )
 from fraud_detection.features.build import build_features, feature_columns
+from fraud_detection.report import evasion_section
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PARAMS = {"n_estimators": 40, "max_depth": 3, "n_jobs": 1}
@@ -676,3 +679,123 @@ def test_cli_feature_ablation(tmp_path: Path) -> None:
     assert not (out / "evasion_amount_splitting.csv").exists()
     with pytest.raises(ValueError, match="single --window-steps"):
         cli.main(["evasion", "--ablate", "window", "--window-steps", "3", "6", *args])
+
+
+def test_mule_chain_routes_the_transfer_through_new_accounts():
+    df = pd.DataFrame(
+        [
+            _row(amount=500.0, oldbalanceOrg=800.0, newbalanceOrig=300.0),
+            _row(type="CASH_OUT", nameOrig="C2", nameDest="C9", amount=500.0),
+            _row(type="PAYMENT", nameDest="M1", isFraud=0),
+        ],
+        index=[10, 11, 12],
+    )
+    perturbed = route_through_mules(df, [10], 2)
+    hops = perturbed.log[perturbed.source == 10]
+    first, second = mule_account(10, 1), mule_account(10, 2)
+    assert hops["nameOrig"].tolist() == ["C1", first, second]
+    assert hops["nameDest"].tolist() == [first, second, "C2"]
+    assert (hops["amount"] == 500.0).all()
+    assert (hops["type"] == "TRANSFER").all() and (hops["isFraud"] == 1).all()
+    assert hops["oldbalanceOrg"].tolist() == [800.0, 500.0, 500.0]
+    assert hops["newbalanceOrig"].tolist() == [300.0, 0.0, 0.0]
+    assert hops["oldbalanceDest"].tolist() == [0.0, 0.0, 0.0]
+    assert hops["newbalanceDest"].tolist() == [500.0, 500.0, 0.0]
+    assert list(perturbed.source) == [10, 10, 10, 11, 12]
+    rest = perturbed.log.iloc[3:].set_axis([11, 12])
+    pd.testing.assert_frame_equal(rest, df.loc[[11, 12]])
+
+
+def test_chain_pairing_joins_every_hop_to_one_event():
+    df = pd.DataFrame(
+        [
+            _row(nameDest="C5"),
+            _row(nameOrig="C5", nameDest="C6"),
+            _row(nameOrig="C6", nameDest="C2"),
+            _row(type="CASH_OUT", nameOrig="C2", nameDest="C9"),
+            # A transfer onwards in a later step is not part of the chain
+            _row(step=2, nameOrig="C2", nameDest="C7"),
+        ]
+    )
+    assert fraud_events(df).tolist() == [0, 1, 2, 2, 3]
+    assert fraud_events(df, chains=True).tolist() == [0, 0, 0, 0, 1]
+
+
+def test_chain_events_agree_with_source_labels(log):
+    # A transfer to the victim's own account makes the chain order ambiguous
+    distinct = log["nameOrig"] != log["nameDest"]
+    transfers = log.index[
+        (log["isFraud"] == 1) & (log["type"] == "TRANSFER") & distinct
+    ]
+    perturbed = route_through_mules(log, transfers, 3)
+    by_source = fraud_events(log).reindex(perturbed.source).to_numpy()
+    by_chain = fraud_events(perturbed.log, chains=True).to_numpy()
+    fraud = by_source != NO_EVENT
+    assert (by_chain[~fraud] == NO_EVENT).all()
+    pairs = pd.DataFrame({"source": by_source[fraud], "chain": by_chain[fraud]})
+    assert pairs.groupby("source")["chain"].nunique().eq(1).all()
+    assert pairs.groupby("chain")["source"].nunique().eq(1).all()
+    assert len(perturbed.log) == len(log) + 3 * len(transfers)
+
+
+def test_zero_hops_leave_the_log_unchanged(log):
+    transfers = fraud_transfers_in(
+        log, compute_step_boundaries(1, 60, SplitConfig(0.7, 0.15, 0.15))
+    )
+    perturbed = route_through_mules(log, transfers, 0)
+    pd.testing.assert_frame_equal(perturbed.log, log.reset_index(drop=True))
+    assert perturbed.source.equals(log.index)
+
+
+def test_mule_chain_rejects_invalid_requests(log):
+    cash_out = log.index[log["type"] == "CASH_OUT"][:1]
+    with pytest.raises(ValueError, match="Only TRANSFER"):
+        route_through_mules(log, cash_out, 1)
+    transfer = log.index[log["type"] == "TRANSFER"][:1]
+    with pytest.raises(ValueError, match="n_hops"):
+        route_through_mules(log, transfer, -1)
+
+
+def test_mule_chain_strategy_keeps_the_events(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    output = evasion_from_config(log, config, "mule-chain", (0, 2))
+    table = output.table
+    assert table.index.name == "hops"
+    assert list(table.index) == [0, 2]
+    assert table["events"].nunique() == 1
+    reference = evasion_from_config(log, config, "amount-splitting", (1,))
+    assert output.threshold == reference.threshold
+    pd.testing.assert_series_equal(
+        table.loc[0], reference.table.loc[1], check_names=False
+    )
+    transfers = output.edited_rows
+    assert table.loc[2, "test_rows"] == table.loc[0, "test_rows"] + 2 * transfers
+
+
+def test_cli_mule_chain(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    strategy = ["--strategy", "mule-chain", "--hops", "0", "1"]
+    assert cli.main(["evasion", *strategy, *args]) == 0
+    run = json.loads((out / "evasion_mule_chain_run.json").read_text())
+    assert run["settings"] == {"hops": [0, 1]}
+    table = pd.read_csv(out / "evasion_mule_chain.csv", index_col=0)
+    assert list(table.index) == [0, 1]
+    section = evasion_section(out)
+    assert section is not None and "### Mule chain" in section
+    assert "| hops |" in section
+
+
+def test_chain_pairing_skips_transfers_to_the_own_account():
+    df = pd.DataFrame(
+        [
+            _row(nameDest="C1"),
+            _row(type="CASH_OUT", nameOrig="C1", nameDest="C9"),
+        ]
+    )
+    assert fraud_events(df, chains=True).tolist() == [0, 0]
