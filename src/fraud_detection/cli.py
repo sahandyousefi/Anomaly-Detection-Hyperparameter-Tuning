@@ -15,6 +15,7 @@ from fraud_detection import (
     evasion,
     evasion_augmentation,
     feedback_loop,
+    iterated_response,
     label_delay,
     report,
     retraining,
@@ -101,6 +102,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evasion_augmentation.add_arguments(augmentation_parser)
     augmentation_parser.set_defaults(handler=evasion_augmentation.run_from_args)
+
+    response_parser = commands.add_parser(
+        "iterated-response",
+        help="Alternate the fraudster's best response and refits of the detector.",
+    )
+    iterated_response.add_arguments(response_parser)
+    response_parser.set_defaults(handler=iterated_response.run_from_args)
 
     retraining_parser = commands.add_parser(
         "retraining",

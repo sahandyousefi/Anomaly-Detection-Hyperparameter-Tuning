@@ -161,6 +161,7 @@ EVASION_ABLATIONS: dict[str, str] = {
 EVASION_AUGMENTATION: dict[str, str] = {
     "evasion_augmentation": "Evasion-augmented training",
     "evasion_augmentation_grid": "Generalisation grid of the augmentation",
+    "iterated_response": "Iterated best response",
 }
 # Columns of the evasion tables that identify a row rather than measure it
 EVASION_INDEX = (
@@ -175,6 +176,7 @@ EVASION_INDEX = (
     "test_steps",
     "test_delay",
     "model",
+    "round",
 )
 STRESS_COLUMNS = (
     "events",

@@ -44,7 +44,8 @@ endif
 .PHONY: help install install-all data data-verify train train-tuned tune evaluate backtest \
 	label-delay retraining cost-weighting feedback-loop evasion evasion-window evasion-ablation \
 	evasion-augmentation \
-	evasion-combined evasion-best-response evasion-grid compare-runs report \
+	evasion-combined evasion-best-response evasion-iterated evasion-mule-chain evasion-grid \
+	compare-runs report \
 	score test \
 	lint format check smoke serve docker-build docker-up clean
 
@@ -112,6 +113,16 @@ evasion-combined: $(DATA_DEP)  ## Event recall under spread splitting with a del
 
 evasion-best-response: $(DATA_DEP)  ## Event recall when each event takes its cheapest evading edit
 	$(CLI) evasion --config $(CONFIG) --strategy best-response \
+		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
+
+ROUNDS ?= 3
+
+evasion-iterated: $(DATA_DEP)  ## Best-response recall after each round of refits against it
+	$(CLI) iterated-response --config $(CONFIG) --rounds $(ROUNDS) \
+		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
+
+evasion-mule-chain: $(DATA_DEP)  ## Event recall with thefts routed through intermediate accounts
+	$(CLI) evasion --config $(CONFIG) --strategy mule-chain \
 		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
 
 WINDOWS ?= 0 6 24
