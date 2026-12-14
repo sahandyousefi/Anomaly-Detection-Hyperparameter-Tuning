@@ -56,7 +56,8 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |                              # review_queue.py, cost_curves.py,
 |   |                              # audit_sampling.py, selective_labels.py,
 |   |                              # events.py, evasion.py, augmentation.py,
-|   |                              # account_ranking.py, capacity_profile.py
+|   |                              # account_ranking.py, capacity_profile.py,
+|   |                              # iterated_response.py
 |   |-- explain/                   # shap_analysis.py, local_explanations.py,
 |   |                              # reason_codes.py, importance_comparison.py,
 |   |                              # stability.py
@@ -159,7 +160,6 @@ Every stress test so far applies one edit to all fraud events and reports the sh
 
 Several limitations stated in the methodology remain open. The best response is computed against a fixed model, and no experiment lets the adversary respond to the augmented model. Event pairing and the evasion edits assume that every theft passes through one receiving account, whereas real mule networks chain several accounts. The audit estimate is reported for a given sample size, with no rule for choosing that size, and review capacity is constant across the hours of the day. The test metrics also do not separate accounts the model saw in training from new ones, which matters because the same mule account can appear on both sides of a fold boundary.
 
-- [ ] Iterated best response, part 1: alternate between the best response of the training-fold fraud events against the current model and a refit with those edits added as augmentation copies, for $R$ rounds
 - [ ] Iterated best response, part 2: command reporting test event recall under the best response after each round, with a paired bootstrap interval against round 0
 - [ ] `docs/methodology.md`, model card, and README sections on the training-overlap segments, audit planning, the capacity profile, mule chains, and the iterated best response, with their assumptions; README limitations brought up to date
 
@@ -302,3 +302,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-13: Shift-dependent review capacity, part 1: `evaluation/capacity_profile.py` with an hour-of-day capacity profile under the same daily budget (alert-matched or operator weights), used by the capped rule and the review queue, and compared with the flat budget on recall, backlog, and review delay
 - [x] 2026-12-13: Shift-dependent review capacity, part 2: profile comparison in the training run under `evaluation.review_capacity_profile`, with the alert-matched weights taken from the validation alerts, written to `metrics.json` and the run report
 - [x] 2026-12-14: Mule-chain evasion: route each fraudulent transfer through $k$ intermediate accounts before the cash-out, rebuild point-in-time features, extend event pairing to chains, and report event recall per $k$
+- [x] 2026-12-14: Iterated best response, part 1: alternate between the best response of the training-fold fraud events against the current model and a refit with those edits added as augmentation copies, for $R$ rounds; the fraudster's probe is cross-fitted over $K$ contiguous training blocks, since an in-sample best response finds almost no evading edit

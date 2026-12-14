@@ -291,6 +291,51 @@ def random_evasion_copies(
     )
 
 
+def edit_copies(
+    df: pd.DataFrame,
+    split: TimeSplit,
+    build: Callable[[pd.DataFrame], pd.DataFrame],
+    edits: pd.Series,
+    cap: float | None = None,
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> pd.DataFrame:
+    """Copies of chosen training transfers, each with an edit of its own.
+
+    Parameters
+    ----------
+    df, split, build, cap, target, time_column
+        As for :func:`evasion_copies`.
+    edits
+        Edit :math:`(m, s, d)` indexed by the labels of the training-fold
+        fraud transfers to copy, for example the best response of each
+        transfer's event; transfers not in the index are not copied.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per part and per moved cash-out, in the layout of
+        :func:`evasion_copies`; empty when no edit changes its transfer.
+    """
+    if edits.empty:
+        raise ValueError("edits must not be empty.")
+    if not edits.index.is_unique:
+        raise ValueError("The index of edits must be unique.")
+    training = _training_transfers(df, split, target, time_column)
+    outside = edits.index.difference(training)
+    if len(outside):
+        raise ValueError(
+            f"{len(outside)} edited rows are not fraud transfers of the training fold."
+        )
+    values = np.array(edits.tolist(), dtype="int64").reshape(len(edits), 3)
+    parts, steps, delays = (
+        pd.Series(values[:, i], index=edits.index) for i in range(3)
+    )
+    return _copies(
+        df, split, build, edits.index, parts, steps, delays, cap, target, time_column
+    )
+
+
 def _copy_labels(split: TimeSplit, n_copies: int) -> pd.RangeIndex:
     start = int(split.train.index.max()) + 1 if len(split.train) else 0
     return pd.RangeIndex(start, start + n_copies)
@@ -365,6 +410,7 @@ __all__ = [
     "copy_row_weights",
     "draw_delays",
     "draw_edits",
+    "edit_copies",
     "evasion_copies",
     "random_evasion_copies",
 ]
