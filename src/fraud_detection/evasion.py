@@ -20,9 +20,11 @@ written to ``evasion_best_response_events.csv``, and the event recall under
 the best response is stored in the run file.
 
 The ``mule-chain`` strategy routes every fraudulent test transfer through
-:math:`k` intermediate accounts before its receiving account
-(:func:`fraud_detection.evaluation.evasion.route_through_mules`), with one row
-per :math:`k`; the hops keep the event of the transfer they replace.
+:math:`k` intermediate accounts before its receiving account, with the
+:math:`k + 1` hops on :math:`s` consecutive steps ending at the step of the
+transfer (:func:`fraud_detection.evaluation.evasion.route_and_spread`), with
+one row per :math:`(k, s)`; the hops keep the event of the transfer they
+replace.
 
 With ``--ablate``, the stress test is repeated with the full feature set and
 with each named group disabled (``balance`` for the balance residuals,
@@ -52,7 +54,7 @@ Usage::
         --delays 0 1 6
     fraud-detection evasion --strategy best-response --parts 2 4 8 --steps 1 4 \
         --delays 0 1 6
-    fraud-detection evasion --strategy mule-chain --hops 0 1 2 4
+    fraud-detection evasion --strategy mule-chain --hops 0 1 2 4 --steps 1 3
 """
 
 from __future__ import annotations
@@ -106,7 +108,7 @@ STRATEGIES: dict[str, tuple[str, ...]] = {
     "spread-splitting": ("parts", "steps"),
     "spread-and-delay": ("parts", "steps", "delay"),
     "best-response": ("parts", "steps", "delay"),
-    "mule-chain": ("hops",),
+    "mule-chain": ("hops", "steps"),
 }
 _GRID_STRATEGIES = ("spread-and-delay", "best-response")
 DEFAULT_VALUES: dict[str, tuple[int, ...]] = {
@@ -143,8 +145,9 @@ class EvasionOutput:
         Number of edited events per setting that did not receive the full
         edit because the test fold ended: cash-outs placed on the last test
         step for ``delayed-cash-out``, transfers whose parts were compressed
-        at the first test step for ``spread-splitting``, and the sum of both
-        for ``spread-and-delay`` and ``best-response``. Empty for
+        at the first test step for ``spread-splitting``, transfers whose hops
+        were compressed there for ``mule-chain``, and the sum of both for
+        ``spread-and-delay`` and ``best-response``. Empty for
         ``amount-splitting``.
     cheapest
         For ``best-response``, the cheapest evading edit of every test fraud
@@ -257,6 +260,26 @@ def _spread_logs(
     return logs, truncated
 
 
+def _chain_logs(
+    df: pd.DataFrame,
+    transfers: pd.Index,
+    hops: tuple[int, ...],
+    steps: tuple[int, ...],
+    first_step: int,
+    time_column: str,
+) -> tuple[dict[Setting, PerturbedLog], dict[Setting, int]]:
+    logs: dict[Setting, PerturbedLog] = {}
+    truncated: dict[Setting, int] = {}
+    for k in hops:
+        routed = route_through_mules(df, transfers, k)
+        for s in steps:
+            logs[(k, s)] = spread_parts(routed, s, first_step, time_column)
+            truncated[(k, s)] = _spread_truncations(
+                df, routed, transfers, s, first_step, time_column
+            )
+    return logs, truncated
+
+
 def _combined_logs(
     df: pd.DataFrame,
     transfers: pd.Index,
@@ -343,8 +366,9 @@ def evasion_from_config(
         Largest amount of a part for the splitting strategies, or ``None``.
     steps
         Numbers of consecutive steps the parts occupy, for
-        ``spread-splitting`` and ``spread-and-delay``; crossed with
-        ``values``. Defaults to :data:`DEFAULT_SPREAD_STEPS`.
+        ``spread-splitting`` and ``spread-and-delay``, or the hops of a
+        chain, for ``mule-chain``; crossed with ``values``. Defaults to
+        :data:`DEFAULT_SPREAD_STEPS`.
     delays
         Cash-out delays of ``spread-and-delay`` and ``best-response``,
         crossed with ``values`` and ``steps``. Defaults to
@@ -377,7 +401,9 @@ def evasion_from_config(
         logs = {m: split_transfers(df, transfers, m, cap) for m in values}
     elif strategy == "mule-chain":
         edited = transfers
-        logs = {k: route_through_mules(df, transfers, k) for k in values}
+        logs, truncated = _chain_logs(
+            df, transfers, values, steps, bounds.test_start, time_column
+        )
     elif strategy == "spread-splitting":
         edited = transfers
         logs, truncated = _spread_logs(
@@ -612,6 +638,7 @@ _TRUNCATION_KEYS = {
     "spread-splitting": "truncated_spreads",
     "spread-and-delay": "truncated_edits",
     "best-response": "truncated_edits",
+    "mule-chain": "truncated_spreads",
 }
 
 
@@ -710,7 +737,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="S",
         help="Consecutive steps the parts occupy, for spread-splitting,"
-        f" spread-and-delay and best-response (default: {list(DEFAULT_SPREAD_STEPS)}).",
+        " spread-and-delay and best-response, or the hops of a chain, for"
+        f" mule-chain (default: {list(DEFAULT_SPREAD_STEPS)}).",
     )
     parser.add_argument(
         "--delays",
@@ -779,7 +807,7 @@ def _settings(args: argparse.Namespace) -> dict[str, Any]:
     )
     values = DEFAULT_VALUES[args.strategy] if given is None else tuple(given)
     settings: dict[str, Any] = {STRATEGIES[args.strategy][0]: list(values)}
-    if args.strategy in ("spread-splitting", *_GRID_STRATEGIES):
+    if args.strategy in ("spread-splitting", "mule-chain", *_GRID_STRATEGIES):
         steps = DEFAULT_SPREAD_STEPS if args.steps is None else tuple(args.steps)
         settings["steps"] = list(steps)
     if args.strategy in _GRID_STRATEGIES:

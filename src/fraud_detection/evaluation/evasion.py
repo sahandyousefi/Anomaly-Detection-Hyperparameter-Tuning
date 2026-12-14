@@ -67,6 +67,16 @@ Mule chain
     measures how far detection rests on the direct link between the victim
     and the account that cashes out. :math:`k = 0` leaves the log unchanged.
 
+    Laundering through intermediate accounts usually takes several hours.
+    The :math:`k + 1` hops can instead be placed on :math:`s` consecutive
+    steps ending at the step :math:`t` of the transfer, with the placement
+    of spread splitting (hop :math:`j` on step
+    :math:`t - s' + 1 + \lfloor j s' / (k + 1) \rfloor`,
+    :math:`s' = \min(s, k + 1)`), so the last hop and the cash-out stay at
+    :math:`t`. Each intermediate account then receives the funds before it
+    sends them on, and the point-in-time features of its outgoing hop see
+    the inflow, which a chain within one step hides.
+
 Best response
     The strategies above give every fraud event the same edit, which
     describes a fraudster with a fixed strategy. A fraudster who can probe
@@ -277,7 +287,8 @@ def route_through_mules(
     PerturbedLog
         Log with :math:`k + 1` hops in place of each selected transfer, in
         chain order and sharing its source label. Unselected rows are
-        unchanged.
+        unchanged. :func:`spread_parts` places the hops of each chain on
+        consecutive steps, as :func:`route_and_spread` does.
     """
     selected = df.index.isin(pd.Index(rows))
     if (df.loc[selected, "type"].astype(str) != TRANSFER).any():
@@ -360,6 +371,37 @@ def spread_parts(
     edited = log.iloc[order].reset_index(drop=True)
     edited[time_column] = steps[order].astype(log[time_column].dtype)
     return PerturbedLog(edited, perturbed.source[order])
+
+
+def route_and_spread(
+    df: pd.DataFrame,
+    rows: pd.Index | Sequence[Any],
+    n_hops: int | pd.Series,
+    n_steps: int | pd.Series = 1,
+    first_step: int | None = None,
+    time_column: str = "step",
+) -> PerturbedLog:
+    """Route transfers through mule chains whose hops span consecutive steps.
+
+    Parameters
+    ----------
+    df, rows, n_hops
+        As for :func:`route_through_mules`.
+    n_steps
+        Number of consecutive steps the :math:`k + 1` hops occupy, at least
+        1, capped at the number of hops; one value for all transfers, or a
+        Series indexed by the labels of ``rows``.
+    first_step, time_column
+        As for :func:`spread_parts`.
+
+    Returns
+    -------
+    PerturbedLog
+        Log sorted by step (stable), with the last hop of every chain on the
+        step of its transfer and the earlier hops on earlier steps.
+    """
+    routed = route_through_mules(df, rows, n_hops)
+    return spread_parts(routed, n_steps, first_step, time_column)
 
 
 def paired_cash_outs(

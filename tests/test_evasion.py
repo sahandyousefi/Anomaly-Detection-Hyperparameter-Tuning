@@ -20,6 +20,7 @@ from fraud_detection.evaluation.evasion import (
     fraud_transfers_in,
     mule_account,
     paired_cash_outs,
+    route_and_spread,
     route_through_mules,
     split_transfers,
     spread_and_delay,
@@ -759,18 +760,24 @@ def test_mule_chain_rejects_invalid_requests(log):
 def test_mule_chain_strategy_keeps_the_events(log):
     config = load_config(REPO_ROOT / "configs" / "default.yaml")
     config = replace(config, model=replace(config.model, params=PARAMS))
-    output = evasion_from_config(log, config, "mule-chain", (0, 2))
+    output = evasion_from_config(log, config, "mule-chain", (0, 2), steps=(1, 3))
     table = output.table
-    assert table.index.name == "hops"
-    assert list(table.index) == [0, 2]
+    assert table.index.names == ["hops", "steps"]
+    assert list(table.index) == [(0, 1), (0, 3), (2, 1), (2, 3)]
     assert table["events"].nunique() == 1
+    assert set(output.truncated) == set(table.index)
+    assert output.truncated[(0, 3)] == 0
     reference = evasion_from_config(log, config, "amount-splitting", (1,))
     assert output.threshold == reference.threshold
-    pd.testing.assert_series_equal(
-        table.loc[0], reference.table.loc[1], check_names=False
-    )
+    for s in (1, 3):
+        pd.testing.assert_series_equal(
+            table.loc[(0, s)], reference.table.loc[1], check_names=False
+        )
     transfers = output.edited_rows
-    assert table.loc[2, "test_rows"] == table.loc[0, "test_rows"] + 2 * transfers
+    rows = table.loc[(0, 1), "test_rows"] + 2 * transfers
+    # Hops moved before the first test step leave the fold
+    assert table.loc[(2, 1), "test_rows"] == rows
+    assert table.loc[(2, 3), "test_rows"] <= rows
 
 
 def test_cli_mule_chain(tmp_path: Path) -> None:
@@ -780,12 +787,13 @@ def test_cli_mule_chain(tmp_path: Path) -> None:
     config.write_text(yaml.safe_dump(raw))
     out = tmp_path / "evasion"
     args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
-    strategy = ["--strategy", "mule-chain", "--hops", "0", "1"]
+    strategy = ["--strategy", "mule-chain", "--hops", "0", "1", "--steps", "2"]
     assert cli.main(["evasion", *strategy, *args]) == 0
     run = json.loads((out / "evasion_mule_chain_run.json").read_text())
-    assert run["settings"] == {"hops": [0, 1]}
-    table = pd.read_csv(out / "evasion_mule_chain.csv", index_col=0)
-    assert list(table.index) == [0, 1]
+    assert run["settings"] == {"hops": [0, 1], "steps": [2]}
+    assert set(run["truncated_spreads"]) == {"0,2", "1,2"}
+    table = pd.read_csv(out / "evasion_mule_chain.csv", index_col=[0, 1])
+    assert list(table.index) == [(0, 2), (1, 2)]
     section = evasion_section(out)
     assert section is not None and "### Mule chain" in section
     assert "| hops |" in section
@@ -799,3 +807,30 @@ def test_chain_pairing_skips_transfers_to_the_own_account():
         ]
     )
     assert fraud_events(df, chains=True).tolist() == [0, 0]
+
+
+def test_multi_step_chain_lets_each_mule_see_its_inflow():
+    df = pd.DataFrame(
+        [
+            _row(step=5, amount=400.0, oldbalanceOrg=400.0),
+            _row(step=5, type="CASH_OUT", nameOrig="C2", nameDest="C9", amount=400.0),
+        ]
+    )
+    perturbed = route_and_spread(df, [0], 2, 3, first_step=1)
+    hops = perturbed.log[perturbed.source == 0]
+    assert hops["step"].tolist() == [3, 4, 5]
+    assert hops["nameDest"].iloc[-1] == "C2"
+    assert perturbed.log["step"].is_monotonic_increasing
+    features = load_config(REPO_ROOT / "configs" / "default.yaml").features
+    table = build_features(perturbed.log, features)
+    sent = table[table["nameOrig"].str.startswith("CMULE")]
+    assert (sent["orig_prior_transfer_inflows"] > 0).all()
+    same_step = route_and_spread(df, [0], 2, 1)
+    routed = route_through_mules(df, [0], 2)
+    pd.testing.assert_frame_equal(same_step.log, routed.log)
+
+
+def test_multi_step_chain_is_clamped_to_the_first_step():
+    df = pd.DataFrame([_row(step=2, amount=50.0, oldbalanceOrg=50.0)])
+    perturbed = route_and_spread(df, [0], 3, 4, first_step=1)
+    assert perturbed.log["step"].tolist() == [1, 1, 1, 2]
