@@ -186,7 +186,7 @@ fraud-detection evasion --strategy best-response --parts 2 4 8 --steps 1 2 4 --d
 fraud-detection evasion --strategy mule-chain --hops 0 1 2 4 --steps 1 3 --output artifacts/evasion
 fraud-detection evasion --strategy shared-mule --thefts 1 2 4 8 --output artifacts/evasion
 fraud-detection iterated-response --parts 2 4 8 --steps 1 4 --delays 0 1 6 --rounds 3 \
-    --output artifacts/evasion
+    --weighted-copies --output artifacts/evasion
 fraud-detection evasion-augmentation --parts 4 --steps 2 --output artifacts/evasion
 fraud-detection evasion-augmentation --parts 4 --steps 2 --delay 6 --random-parts 2 4 8 \
     --random-delays 0 1 6 --output artifacts/evasion

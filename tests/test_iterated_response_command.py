@@ -75,6 +75,11 @@ def test_round_zero_matches_the_best_response_strategy(log, config):
     assert output.table.loc[0, "best_response_recall"] == pytest.approx(expected)
     assert output.thresholds[0] == reference.threshold
     assert output.table.loc[0, "copies"] == 0
+    unedited = reference.table.loc[UNEDITED]
+    assert output.table.loc[0, "clean_alerts"] == unedited["alerts"]
+    assert output.table.loc[0, "clean_precision"] == pytest.approx(
+        unedited["precision"]
+    )
 
 
 def test_rounds_report_the_difference_from_round_zero(log, config, monkeypatch):
@@ -93,6 +98,26 @@ def test_rounds_report_the_difference_from_round_zero(log, config, monkeypatch):
     assert list(output.cheapest.columns) == [0, 1, 2]
 
 
+def test_controls_reach_the_refits(log, config, monkeypatch):
+    weighted = []
+
+    def fit(split, config, features, row_weights=None):
+        weighted.append(row_weights is not None)
+        return fit_rule(split, config, features)
+
+    monkeypatch.setattr(command, "fit_on_split", fit)
+    plain = iterated_response_from_config(log, config, *GRID, rounds=2)
+    assert not any(weighted)
+    weighted.clear()
+    control = iterated_response_from_config(
+        log, config, *GRID, rounds=2, weighted_copies=True, accumulate=False
+    )
+    # Round 0 has no copies to weight
+    assert weighted == [False] * 4 + [True] * 8
+    assert control.table.loc[2, "copies"] < plain.table.loc[2, "copies"]
+    assert (control.table["clean_alerts"] >= 0).all()
+
+
 def test_cli_writes_the_round_table(tmp_path: Path) -> None:
     raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
     raw["model"]["params"] = PARAMS
@@ -102,9 +127,11 @@ def test_cli_writes_the_round_table(tmp_path: Path) -> None:
     out = tmp_path / "evasion"
     args = ["--config", str(config), "--synthetic-rows", "20000", "--output", str(out)]
     grid = ["--parts", "4", "--steps", "1", "--delays", "0", "--rounds", "1"]
-    assert cli.main(["iterated-response", *grid, *args]) == 0
+    controls = ["--weighted-copies", "--replace-copies"]
+    assert cli.main(["iterated-response", *grid, *controls, *args]) == 0
     run = json.loads((out / "iterated_response_run.json").read_text())
     assert run["settings"]["rounds"] == 1 and run["settings"]["blocks"] == 3
+    assert run["settings"]["weighted_copies"] and run["settings"]["replace_copies"]
     assert run["budget"] == ["1,1,0", "4,1,0"]
     assert set(run["thresholds"]) <= {"0", "1"}
     table = pd.read_csv(out / "iterated_response.csv", index_col="round")

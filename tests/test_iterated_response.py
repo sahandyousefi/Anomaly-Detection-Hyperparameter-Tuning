@@ -153,3 +153,57 @@ def test_refits_respond_to_the_edits_that_evade(setup):
     full = [n for n in sizes if n >= len(split.train)]
     assert full == [len(split.train) + c for c in copies]
     assert len(sizes) == len(history) * 4
+
+
+BUDGET = [(2, 1, 0), (4, 1, 0), (8, 1, 0)]
+
+
+def test_weighted_copies_add_one_transfer_per_evading_theft(setup):
+    df, _, _, build, split = setup
+    seen: list[tuple[pd.Index, pd.Series]] = []
+
+    def fit(fold_split, weights=None):
+        if weights is not None:
+            seen.append((fold_split.train.index, weights))
+        return fit_amount_rule(fold_split)
+
+    history = iterated_best_response(
+        df, split, build, RULE_INPUTS, fit, BUDGET, 1, weighted_copies=True
+    )
+    # Round 1: one full refit and three cross-fits, all weighted
+    assert len(seen) == 4
+    for index, weights in seen:
+        assert set(index) == set(weights.index)
+    full = seen[0][1]
+    originals = full.index.isin(split.train.index)
+    assert (full[originals] == 1).all()
+    transfers = _training_transfers(df, split)
+    edits = response_edits(history[0].cheapest, fraud_events(df), transfers)
+    assert (~originals).sum() == history[1].copies
+    assert full[~originals].sum() == pytest.approx(len(edits))
+
+
+def test_replaced_copies_hold_the_latest_response_only(setup):
+    df, _, _, build, split = setup
+
+    def run(accumulate: bool):
+        return iterated_best_response(
+            df,
+            split,
+            build,
+            RULE_INPUTS,
+            fit_amount_rule,
+            BUDGET,
+            2,
+            accumulate=accumulate,
+        )
+
+    replaced, accumulated = run(False), run(True)
+    events = fraud_events(df)
+    transfers = _training_transfers(df, split)
+    for before, after in pairwise(replaced):
+        edits = response_edits(before.cheapest, events, transfers)
+        # Without a delay or cap, a transfer adds as many rows as it has parts
+        assert after.copies == sum(m for m, _, _ in edits)
+    assert replaced[1].copies == accumulated[1].copies
+    assert replaced[2].copies < accumulated[2].copies

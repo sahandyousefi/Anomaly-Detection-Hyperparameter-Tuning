@@ -17,11 +17,20 @@ round reports the test event recall without an edit and under the best
 response, and the difference of the latter from round 0 with a paired block
 bootstrap over the steps of the events
 (:func:`fraud_detection.evaluation.uncertainty.paired_recall_difference`).
+The number of alerts and the precision on the unedited test fold
+(``clean_alerts``, ``clean_precision``) show what each round costs on
+legitimate traffic.
+
+Two controls address the extra positive weight of the copies:
+``--weighted-copies`` gives each of the :math:`k` parts of a copied transfer
+weight :math:`1 / k`, and ``--replace-copies`` drops the copies of earlier
+rounds instead of accumulating them.
 
 Usage::
 
     fraud-detection iterated-response --parts 2 4 8 --steps 1 4 --delays 0 1 6
     fraud-detection iterated-response --rounds 5 --blocks 4 --synthetic-rows 50000
+    fraud-detection iterated-response --weighted-copies --replace-copies
 """
 
 from __future__ import annotations
@@ -131,15 +140,21 @@ def _difference(
 
 
 def _round_row(
-    state: ResponseRound, detected: pd.DataFrame, cheapest: pd.Series
+    state: ResponseRound,
+    scored: pd.DataFrame,
+    detected: pd.DataFrame,
+    cheapest: pd.Series,
 ) -> dict[str, float]:
     summary = best_response_summary(cheapest)
     clean = detected[UNEDITED]
+    unedited = scored.loc[UNEDITED]
     return {
         "copies": state.copies,
         "threshold": state.threshold,
         "training_events_evading": int(state.cheapest.notna().sum()),
         "events": summary["events"],
+        "clean_alerts": int(unedited["alerts"]),
+        "clean_precision": float(unedited["precision"]),
         "clean_event_recall": float(clean.mean()) if len(clean) else math.nan,
         "best_response_recall": summary["event_recall"],
     }
@@ -154,6 +169,8 @@ def iterated_response_from_config(
     rounds: int = DEFAULT_ROUNDS,
     n_blocks: int = DEFAULT_BLOCKS,
     cap: float | None = None,
+    weighted_copies: bool = False,
+    accumulate: bool = True,
 ) -> IteratedOutput:
     """Run the iterated best response and score every round on the test fold.
 
@@ -173,6 +190,9 @@ def iterated_response_from_config(
         Number of training blocks of the cross-fitted probe.
     cap
         Largest amount of a part, or ``None``.
+    weighted_copies, accumulate
+        As for
+        :func:`~fraud_detection.evaluation.iterated_response.iterated_best_response`.
 
     Returns
     -------
@@ -193,8 +213,10 @@ def iterated_response_from_config(
 
     split = time_split(build(df), config.split, time_column)
 
-    def fit(fold_split: TimeSplit) -> tuple[FraudModel, float]:
-        return fit_on_split(fold_split, config, features)
+    def fit(
+        fold_split: TimeSplit, row_weights: pd.Series | None = None
+    ) -> tuple[FraudModel, float]:
+        return fit_on_split(fold_split, config, features, row_weights)
 
     history = iterated_best_response(
         df,
@@ -208,6 +230,8 @@ def iterated_response_from_config(
         cap,
         target,
         time_column,
+        weighted_copies,
+        accumulate,
     )
     bounds = split.boundaries
     transfers = fraud_transfers_in(df, bounds, target, time_column)
@@ -234,7 +258,7 @@ def iterated_response_from_config(
     cheapest: dict[int, pd.Series] = {}
     reference: pd.Series | None = None
     for state in history:
-        _, detected = evaluate_with_detections(
+        scored, detected = evaluate_with_detections(
             state.model,
             state.threshold,
             logs,
@@ -247,7 +271,7 @@ def iterated_response_from_config(
         )
         choice = best_response(detected)
         caught = choice.isna()
-        rows[state.round] = _round_row(state, detected, choice)
+        rows[state.round] = _round_row(state, scored, detected, choice)
         if reference is None:
             reference = caught
         else:
@@ -343,6 +367,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="Training blocks of the cross-fitted probe (default: %(default)s).",
     )
     parser.add_argument(
+        "--weighted-copies",
+        action="store_true",
+        help="Weight each of the k parts of a copied transfer by 1/k.",
+    )
+    parser.add_argument(
+        "--replace-copies",
+        action="store_true",
+        help="Train each round on the copies of the latest response only,"
+        " instead of accumulating the copies of all rounds.",
+    )
+    parser.add_argument(
         "--cap",
         type=float,
         default=None,
@@ -377,7 +412,16 @@ def run_from_args(args: argparse.Namespace) -> int:
     steps = _grid_value(args.steps, DEFAULT_SPREAD_STEPS)
     delays = _grid_value(args.delays, DEFAULT_COMBINED_DELAYS)
     output = iterated_response_from_config(
-        df, config, parts, steps, delays, args.rounds, args.blocks, args.cap
+        df,
+        config,
+        parts,
+        steps,
+        delays,
+        args.rounds,
+        args.blocks,
+        args.cap,
+        args.weighted_copies,
+        not args.replace_copies,
     )
     settings = {
         "parts": list(parts),
@@ -386,6 +430,8 @@ def run_from_args(args: argparse.Namespace) -> int:
         "rounds": args.rounds,
         "blocks": args.blocks,
         "cap": args.cap,
+        "weighted_copies": args.weighted_copies,
+        "replace_copies": args.replace_copies,
     }
     target = args.output or config.paths.artifacts / "evasion"
     paths = save_iterated_response(

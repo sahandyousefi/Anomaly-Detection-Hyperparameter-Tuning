@@ -16,7 +16,8 @@ takes two steps:
 2. The training transfers whose event evades with an edit that changes the
    log are copied with that edit
    (:func:`~fraud_detection.evaluation.augmentation.edit_copies`), the
-   copies are added to those of earlier rounds, and :math:`f_{r+1}` is
+   copies are added to those of earlier rounds (or replace them, see
+   below), and :math:`f_{r+1}` is
    refitted on the augmented training fold, with :math:`\tau_{r+1}` chosen
    on the unedited validation fold.
 
@@ -33,9 +34,21 @@ is acceptable for choosing edits, and the test fold, which is never used to
 choose an edit, serves for the evaluation of every round with the full
 refit :math:`f_r`.
 
-The copies accumulate, so an edit that keeps evading gains weight from round
-to round, as in adversarial training with a growing set of adversarial
-examples. The iteration stops early when no training event evades with an
+By default the copies accumulate with weight 1 per row, so an edit that keeps
+evading gains weight from round to round, as in adversarial training with a
+growing set of adversarial examples. A gain after round 0 can then come from
+the extra positive weight alone. Two controls separate this from adaptation.
+With ``weighted_copies``, each of the :math:`k` parts of a copied transfer
+has weight :math:`1 / k`
+(:func:`~fraud_detection.evaluation.augmentation.copy_row_weights`), so a
+theft adds the weight of one transfer, and of one cash-out when its edit
+delays it, per round in which it evades. With
+``accumulate=False``, the copies of a round replace those of the round
+before, so :math:`f_{r+1}` sees only the response to :math:`f_r` and the
+added weight does not grow with :math:`r`. A detector that forgets an earlier
+edit can then be evaded by it again, and the recall can cycle between rounds.
+
+The iteration stops early when no training event evades with an
 edit of the log, since the fraudster then has nothing new to exploit. The
 procedure is a heuristic for the min-max problem of a detector facing a
 best-responding adversary (Dalvi et al., 2004) and need not converge to an
@@ -59,7 +72,11 @@ import numpy as np
 import pandas as pd
 
 from fraud_detection.data.split import StepBoundaries, TimeSplit
-from fraud_detection.evaluation.augmentation import augment_training_fold, edit_copies
+from fraud_detection.evaluation.augmentation import (
+    augment_training_fold,
+    copy_row_weights,
+    edit_copies,
+)
 from fraud_detection.evaluation.evasion import (
     Edit,
     PerturbedLog,
@@ -73,7 +90,7 @@ from fraud_detection.models.base import FraudModel
 
 UNEDITED: Edit = (1, 1, 0)
 
-Fit = Callable[[TimeSplit], tuple[FraudModel, float]]
+Fit = Callable[..., tuple[FraudModel, float]]
 
 
 @dataclass(frozen=True)
@@ -148,6 +165,12 @@ def block_logs(
     }
 
 
+def _fit_weighted(
+    fit: Fit, split: TimeSplit, weights: pd.Series | None
+) -> tuple[FraudModel, float]:
+    return fit(split) if weights is None else fit(split, weights)
+
+
 def _without_block(
     split: TimeSplit, block: tuple[int, int], time_column: str
 ) -> TimeSplit:
@@ -166,6 +189,7 @@ def out_of_fold_response(
     fit: Fit,
     target: str = "isFraud",
     time_column: str = "step",
+    weights: pd.Series | None = None,
 ) -> pd.Series:
     """Best response of each block's events against a detector without the block.
 
@@ -181,6 +205,9 @@ def out_of_fold_response(
         Event of every row of the unedited log.
     build, features, fit, target, time_column
         As for :func:`iterated_best_response`.
+    weights
+        Optional training weight per label of ``split.train``, passed to
+        ``fit`` with the rows outside each block.
 
     Returns
     -------
@@ -189,7 +216,10 @@ def out_of_fold_response(
     """
     responses = []
     for block, block_log in zip(blocks, logs, strict=True):
-        model, threshold = fit(_without_block(split, block, time_column))
+        reduced = _without_block(split, block, time_column)
+        model, threshold = _fit_weighted(
+            fit, reduced, None if weights is None else weights.loc[reduced.train.index]
+        )
         scored = replace(split.boundaries, test_start=block[0], test_end=block[1])
         _, detected = evaluate_with_detections(
             model,
@@ -249,6 +279,8 @@ def iterated_best_response(
     cap: float | None = None,
     target: str = "isFraud",
     time_column: str = "step",
+    weighted_copies: bool = False,
+    accumulate: bool = True,
 ) -> list[ResponseRound]:
     r"""Alternate the fraudster's best response and a refit of the detector.
 
@@ -265,7 +297,9 @@ def iterated_best_response(
     fit
         Fits a detector on a split and returns it with its validation
         threshold, for example :func:`fraud_detection.evasion.fit_on_split`
-        with a fixed configuration.
+        with a fixed configuration. With ``weighted_copies`` it receives the
+        training weights, a Series indexed like the training fold, as a
+        second argument.
     budget
         Edits :math:`(m, s, d)` of spread splitting with a delayed cash-out
         available to the fraudster; the unedited setting is always added.
@@ -279,6 +313,12 @@ def iterated_best_response(
         Binary label column.
     time_column
         Step column.
+    weighted_copies
+        Weight each of the :math:`k` parts of a copied transfer by
+        :math:`1 / k` instead of 1.
+    accumulate
+        Keep the copies of earlier rounds; otherwise each round's copies
+        replace those of the round before.
 
     Returns
     -------
@@ -304,20 +344,34 @@ def iterated_best_response(
 
     copies = pd.DataFrame()
     current = split
+    weights: pd.Series | None = None
     model, threshold = fit(split)
     history: list[ResponseRound] = []
     for r in range(rounds + 1):
         cheapest = out_of_fold_response(
-            current, blocks, logs, events, build, features, fit, target, time_column
+            current,
+            blocks,
+            logs,
+            events,
+            build,
+            features,
+            fit,
+            target,
+            time_column,
+            weights,
         )
         history.append(ResponseRound(r, model, threshold, cheapest, len(copies)))
         chosen = response_edits(cheapest, events, transfers)
         if r == rounds or chosen.empty:
             break
         added = edit_copies(df, split, build, chosen, cap, target, time_column)
-        copies = pd.concat([copies, added], ignore_index=True)
+        if accumulate:
+            added = pd.concat([copies, added], ignore_index=True)
+        copies = added
         current = augment_training_fold(split, copies, time_column)
-        model, threshold = fit(current)
+        if weighted_copies:
+            weights = copy_row_weights(split, copies)
+        model, threshold = _fit_weighted(fit, current, weights)
     return history
 
 
