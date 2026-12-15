@@ -44,7 +44,8 @@ endif
 .PHONY: help install install-all data data-verify train train-tuned tune evaluate backtest \
 	label-delay retraining cost-weighting feedback-loop evasion evasion-window evasion-ablation \
 	evasion-augmentation \
-	evasion-combined evasion-best-response evasion-iterated evasion-mule-chain evasion-grid \
+	evasion-combined evasion-best-response evasion-iterated evasion-mule-chain evasion-shared-mule \
+	evasion-grid \
 	compare-runs report \
 	score test \
 	lint format check smoke serve docker-build docker-up clean
@@ -123,6 +124,10 @@ evasion-iterated: $(DATA_DEP)  ## Best-response recall after each round of refit
 
 evasion-mule-chain: $(DATA_DEP)  ## Event recall with thefts routed through intermediate accounts
 	$(CLI) evasion --config $(CONFIG) --strategy mule-chain \
+		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
+
+evasion-shared-mule: $(DATA_DEP)  ## Event recall and account ranking when thefts share a receiving account
+	$(CLI) evasion --config $(CONFIG) --strategy shared-mule \
 		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
 
 WINDOWS ?= 0 6 24

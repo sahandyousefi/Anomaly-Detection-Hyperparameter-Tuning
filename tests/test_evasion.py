@@ -22,6 +22,7 @@ from fraud_detection.evaluation.evasion import (
     paired_cash_outs,
     route_and_spread,
     route_through_mules,
+    share_receiving_accounts,
     split_transfers,
     spread_and_delay,
     spread_parts,
@@ -834,3 +835,103 @@ def test_multi_step_chain_is_clamped_to_the_first_step():
     df = pd.DataFrame([_row(step=2, amount=50.0, oldbalanceOrg=50.0)])
     perturbed = route_and_spread(df, [0], 3, 4, first_step=1)
     assert perturbed.log["step"].tolist() == [1, 1, 1, 2]
+
+
+def _thefts(n: int) -> pd.DataFrame:
+    rows = []
+    for i in range(n):
+        rows.append(_row(step=i + 1, nameOrig=f"V{i}", nameDest=f"M{i}"))
+        rows.append(
+            _row(step=i + 1, type="CASH_OUT", nameOrig=f"M{i}", nameDest=f"X{i}")
+        )
+    return pd.DataFrame(rows, index=range(100, 100 + 2 * n))
+
+
+def test_shared_mule_collects_consecutive_thefts():
+    df = _thefts(5)
+    transfers = df.index[df["type"] == "TRANSFER"]
+    perturbed = share_receiving_accounts(df, transfers, 2)
+    shared = perturbed.log.set_axis(perturbed.source)
+    receivers = ["M0", "M0", "M2", "M2", "M4"]
+    assert shared.loc[transfers, "nameDest"].tolist() == receivers
+    cash_outs = df.index[df["type"] == "CASH_OUT"]
+    assert shared.loc[cash_outs, "nameOrig"].tolist() == receivers
+    others = [c for c in df.columns if c not in ("nameOrig", "nameDest")]
+    pd.testing.assert_frame_equal(shared[others], df[others])
+    assert shared.loc[transfers, "nameOrig"].equals(df.loc[transfers, "nameOrig"])
+    assert shared.loc[cash_outs, "nameDest"].equals(df.loc[cash_outs, "nameDest"])
+
+
+def test_shared_mule_groups_by_step_rather_than_row():
+    df = _thefts(4)
+    df["step"] = [4, 4, 3, 3, 2, 2, 1, 1]
+    transfers = df.index[df["type"] == "TRANSFER"]
+    shared = share_receiving_accounts(df, transfers, 2).log
+    assert shared.loc[shared["type"] == "TRANSFER", "nameDest"].tolist() == [
+        "M1",
+        "M1",
+        "M3",
+        "M3",
+    ]
+
+
+def test_shared_mule_never_pays_itself():
+    df = _thefts(3)
+    df.loc[102, "nameOrig"] = "M0"
+    transfers = df.index[df["type"] == "TRANSFER"]
+    shared = share_receiving_accounts(df, transfers, 3).log.set_axis(df.index)
+    assert shared["nameDest"].loc[transfers].tolist() == ["M0", "M1", "M0"]
+    assert shared["nameOrig"].loc[[101, 103, 105]].tolist() == ["M0", "M1", "M0"]
+
+
+def test_later_thefts_see_the_history_of_the_shared_mule():
+    df = _thefts(3)
+    transfers = df.index[df["type"] == "TRANSFER"]
+    features = load_config(REPO_ROOT / "configs" / "default.yaml").features
+    table = build_features(share_receiving_accounts(df, transfers, 3).log, features)
+    received = table[table["type"] == "TRANSFER"]
+    assert received["dest_prior_distinct_senders"].tolist() == [0, 1, 2]
+
+
+def test_one_theft_per_account_leaves_the_log_unchanged(log):
+    transfers = log.index[(log["isFraud"] == 1) & (log["type"] == "TRANSFER")]
+    perturbed = share_receiving_accounts(log, transfers, 1)
+    pd.testing.assert_frame_equal(perturbed.log, log.reset_index(drop=True))
+    with pytest.raises(ValueError, match="n_thefts"):
+        share_receiving_accounts(log, transfers, 0)
+    with pytest.raises(ValueError, match="Only TRANSFER"):
+        share_receiving_accounts(log, log.index[log["type"] == "CASH_OUT"][:1], 2)
+
+
+def test_shared_mule_strategy_reports_the_account_ranking(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    output = evasion_from_config(log, config, "shared-mule", (1, 3))
+    table = output.table
+    assert table.index.name == "thefts"
+    assert output.truncated == {}
+    assert table["events"].nunique() == 1
+    assert table["test_rows"].nunique() == 1
+    assert table.loc[3, "mule_accounts"] < table.loc[1, "mule_accounts"]
+    assert table.loc[3, "mule_share"] < table.loc[1, "mule_share"]
+    assert table["account_pr_auc_max"].between(0, 1).all()
+    reference = evasion_from_config(log, config, "amount-splitting", (1,)).table
+    pd.testing.assert_series_equal(
+        table.loc[1, reference.columns], reference.loc[1], check_names=False
+    )
+
+
+def test_cli_shared_mule(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    strategy = ["--strategy", "shared-mule", "--thefts", "1", "4"]
+    assert cli.main(["evasion", *strategy, *args]) == 0
+    run = json.loads((out / "evasion_shared_mule_run.json").read_text())
+    assert run["settings"] == {"thefts": [1, 4]}
+    section = evasion_section(out)
+    assert section is not None and "### Shared mule" in section
+    assert "| thefts |" in section and "account_pr_auc_max" in section

@@ -26,6 +26,15 @@ transfer (:func:`fraud_detection.evaluation.evasion.route_and_spread`), with
 one row per :math:`(k, s)`; the hops keep the event of the transfer they
 replace.
 
+The ``shared-mule`` strategy sends groups of :math:`q` consecutive test thefts
+to one receiving account
+(:func:`fraud_detection.evaluation.evasion.share_receiving_accounts`). Its
+table adds the number and share of mules among the accounts that receive a
+test transfer, and the account-level PR-AUC and R-precision of the ranking of
+these accounts (:mod:`fraud_detection.evaluation.account_ranking`). The mule
+share falls as :math:`q` grows, so the account-level PR-AUC has a different
+chance level in every row.
+
 With ``--ablate``, the stress test is repeated with the full feature set and
 with each named group disabled (``balance`` for the balance residuals,
 ``network`` for :mod:`fraud_detection.features.network`, ``window`` for the
@@ -55,6 +64,7 @@ Usage::
     fraud-detection evasion --strategy best-response --parts 2 4 8 --steps 1 4 \
         --delays 0 1 6
     fraud-detection evasion --strategy mule-chain --hops 0 1 2 4 --steps 1 3
+    fraud-detection evasion --strategy shared-mule --thefts 1 2 4 8
 """
 
 from __future__ import annotations
@@ -62,8 +72,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +92,10 @@ from fraud_detection.config import (
 from fraud_detection.data.resample import prepare_modeling_folds, with_row_weights
 from fraud_detection.data.split import StepBoundaries, TimeSplit, time_split
 from fraud_detection.evaluate import markdown_table
+from fraud_detection.evaluation.account_ranking import (
+    AGGREGATIONS,
+    account_ranking_report,
+)
 from fraud_detection.evaluation.evasion import (
     PerturbedLog,
     best_response,
@@ -90,6 +106,7 @@ from fraud_detection.evaluation.evasion import (
     fraud_transfers_in,
     paired_cash_outs,
     route_through_mules,
+    share_receiving_accounts,
     split_transfers,
     spread_and_delay,
     spread_parts,
@@ -109,6 +126,7 @@ STRATEGIES: dict[str, tuple[str, ...]] = {
     "spread-and-delay": ("parts", "steps", "delay"),
     "best-response": ("parts", "steps", "delay"),
     "mule-chain": ("hops", "steps"),
+    "shared-mule": ("thefts",),
 }
 _GRID_STRATEGIES = ("spread-and-delay", "best-response")
 DEFAULT_VALUES: dict[str, tuple[int, ...]] = {
@@ -118,9 +136,10 @@ DEFAULT_VALUES: dict[str, tuple[int, ...]] = {
     "spread-and-delay": (4, 8),
     "best-response": (2, 4, 8),
     "mule-chain": (0, 1, 2, 4),
+    "shared-mule": (1, 2, 4, 8),
 }
 # Strategies whose single parameter is not the number of parts
-_NOT_SPLITTING = ("delayed-cash-out", "mule-chain")
+_NOT_SPLITTING = ("delayed-cash-out", "mule-chain", "shared-mule")
 DEFAULT_SPREAD_STEPS: tuple[int, ...] = (1, 2, 4)
 DEFAULT_COMBINED_DELAYS: tuple[int, ...] = (0, 1, 6)
 
@@ -148,7 +167,7 @@ class EvasionOutput:
         at the first test step for ``spread-splitting``, transfers whose hops
         were compressed there for ``mule-chain``, and the sum of both for
         ``spread-and-delay`` and ``best-response``. Empty for
-        ``amount-splitting``.
+        ``amount-splitting`` and ``shared-mule``.
     cheapest
         For ``best-response``, the cheapest evading edit of every test fraud
         event (``None`` when no edit in the budget evades); otherwise
@@ -337,6 +356,22 @@ def _with_cheapest_counts(table: pd.DataFrame, cheapest: pd.Series) -> pd.DataFr
     )
 
 
+def _account_columns(
+    fold: pd.DataFrame, scores: np.ndarray, target: str
+) -> dict[str, float]:
+    report = account_ranking_report(fold, scores, target)
+    columns = {
+        "mule_accounts": math.nan if report is None else report["mule_accounts"],
+        "mule_share": math.nan if report is None else report["mule_share"],
+    }
+    for aggregation in AGGREGATIONS:
+        values = {} if report is None else report[aggregation]
+        for metric in ("pr_auc", "r_precision"):
+            name = f"account_{metric}_{aggregation}"
+            columns[name] = values.get(metric, math.nan)
+    return columns
+
+
 def evasion_from_config(
     df: pd.DataFrame,
     config: Config,
@@ -359,9 +394,10 @@ def evasion_from_config(
     values
         Settings of the strategy parameter, one row each: the minimum number
         of parts per fraudulent test transfer, the cash-out delay in steps,
-        or the number of intermediate accounts of a mule chain. Defaults to
-        :data:`DEFAULT_VALUES`. One part without a cap, a delay of 0, and 0
-        intermediate accounts leave the log unchanged.
+        the number of intermediate accounts of a mule chain, or the number
+        of thefts per receiving account. Defaults to :data:`DEFAULT_VALUES`.
+        One part without a cap, a delay of 0, 0 intermediate accounts, and 1
+        theft per account leave the log unchanged.
     cap
         Largest amount of a part for the splitting strategies, or ``None``.
     steps
@@ -404,6 +440,12 @@ def evasion_from_config(
         logs, truncated = _chain_logs(
             df, transfers, values, steps, bounds.test_start, time_column
         )
+    elif strategy == "shared-mule":
+        edited = transfers.append(paired_cash_outs(df, transfers, target, time_column))
+        logs = {
+            q: share_receiving_accounts(df, transfers, q, target, time_column)
+            for q in values
+        }
     elif strategy == "spread-splitting":
         edited = transfers
         logs, truncated = _spread_logs(
@@ -422,6 +464,9 @@ def evasion_from_config(
             for d in values
         }
         truncated = {d: int((moved + d > bounds.test_end).sum()) for d in values}
+    extra = None
+    if strategy == "shared-mule":
+        extra = partial(_account_columns, target=target)
     result, detected = evaluate_with_detections(
         model,
         threshold,
@@ -432,6 +477,7 @@ def evasion_from_config(
         features,
         target,
         time_column,
+        extra,
     )
     names = STRATEGIES[strategy]
     if len(names) > 1:
@@ -761,6 +807,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         f" (default: {list(DEFAULT_VALUES['mule-chain'])}).",
     )
     parser.add_argument(
+        "--thefts",
+        type=int,
+        nargs="+",
+        default=None,
+        metavar="Q",
+        help="Thefts collected by one receiving account, for shared-mule"
+        f" (default: {list(DEFAULT_VALUES['shared-mule'])}).",
+    )
+    parser.add_argument(
         "--cap",
         type=float,
         default=None,
@@ -802,9 +857,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _settings(args: argparse.Namespace) -> dict[str, Any]:
-    given = {"delayed-cash-out": args.delays, "mule-chain": args.hops}.get(
-        args.strategy, args.parts
-    )
+    given = {
+        "delayed-cash-out": args.delays,
+        "mule-chain": args.hops,
+        "shared-mule": args.thefts,
+    }.get(args.strategy, args.parts)
     values = DEFAULT_VALUES[args.strategy] if given is None else tuple(given)
     settings: dict[str, Any] = {STRATEGIES[args.strategy][0]: list(values)}
     if args.strategy in ("spread-splitting", "mule-chain", *_GRID_STRATEGIES):

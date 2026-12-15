@@ -77,6 +77,21 @@ Mule chain
     sends them on, and the point-in-time features of its outgoing hop see
     the inflow, which a chain within one step hides.
 
+Shared mule
+    Thefts are often collected by one account. The fraudulent transfers of
+    the test fold are ordered by step and cut into groups of :math:`q`
+    consecutive thefts, the last group possibly smaller. Every transfer of a
+    group is sent to the receiving account of its first theft, and the
+    paired cash-outs are made by that account. Steps, amounts, and balance
+    columns are unchanged, so only the account names move, and :math:`q = 1`
+    leaves the log unchanged. A shared account builds up a history that the
+    point-in-time features of the later thefts see, so the test asks
+    whether the detector and the account ranking
+    (:mod:`fraud_detection.evaluation.account_ranking`) gain from it. A
+    theft whose victim is the shared account keeps its own receiving
+    account, which avoids a transfer from an account to itself. Every theft
+    remains an event of its own.
+
 Best response
     The strategies above give every fraud event the same edit, which
     describes a fraudster with a fixed strategy. A fraudster who can probe
@@ -404,6 +419,62 @@ def route_and_spread(
     return spread_parts(routed, n_steps, first_step, time_column)
 
 
+def share_receiving_accounts(
+    df: pd.DataFrame,
+    transfers: pd.Index | Sequence[Any],
+    n_thefts: int,
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> PerturbedLog:
+    """Collect groups of consecutive thefts in one receiving account each.
+
+    Parameters
+    ----------
+    df
+        Transactions in PaySim layout.
+    transfers
+        Index labels of the fraudulent transfers to regroup.
+    n_thefts
+        Number of thefts :math:`q` per receiving account, at least 1. Groups
+        are formed in order of step, then row.
+    target
+        Binary label column.
+    time_column
+        Step column.
+
+    Returns
+    -------
+    PerturbedLog
+        Log in the original row order, with the destination of the transfers
+        and the originator of their paired cash-outs replaced by the
+        receiving account of the first theft of the group.
+    """
+    if n_thefts < 1:
+        raise ValueError("n_thefts must be at least 1.")
+    selected = np.flatnonzero(df.index.isin(pd.Index(transfers)))
+    if (df["type"].iloc[selected].astype(str) != TRANSFER).any():
+        raise ValueError("Only TRANSFER rows have a receiving account to share.")
+    steps = df[time_column].to_numpy()[selected]
+    ordered = selected[np.argsort(steps, kind="stable")]
+    orig = df["nameOrig"].to_numpy(dtype=object, copy=True)
+    dest = df["nameDest"].to_numpy(dtype=object, copy=True)
+    leader = ordered[np.arange(len(ordered)) // n_thefts * n_thefts]
+    shared = dest[leader]
+    moved = (orig[ordered] != shared) & (dest[ordered] != shared)
+    rows, accounts = ordered[moved], shared[moved]
+
+    events = fraud_events(df, target, time_column).to_numpy()
+    account_of = pd.Series(accounts, index=events[rows], dtype=object)
+    types = df["type"].astype(str).to_numpy()
+    paired = np.flatnonzero((types == CASH_OUT) & np.isin(events, events[rows]))
+    dest[rows] = accounts
+    orig[paired] = account_of.loc[events[paired]].to_numpy()
+    log = df.reset_index(drop=True)
+    log["nameOrig"] = pd.Series(orig).astype(df["nameOrig"].dtype)
+    log["nameDest"] = pd.Series(dest).astype(df["nameDest"].dtype)
+    return PerturbedLog(log, df.index.copy())
+
+
 def paired_cash_outs(
     df: pd.DataFrame,
     transfers: pd.Index | Sequence[Any],
@@ -636,10 +707,13 @@ def evaluate_with_detections(
     features: Sequence[str],
     target: str = "isFraud",
     time_column: str = "step",
+    extra: Callable[[pd.DataFrame, np.ndarray], Mapping[str, float]] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Score every edited log and keep the detection of each event.
 
-    Parameters are those of :func:`evaluate_perturbations`.
+    Parameters are those of :func:`evaluate_perturbations`, and ``extra``, an
+    optional function of the edited test fold and its scores whose results
+    are added to the row of the setting.
 
     Returns
     -------
@@ -657,6 +731,8 @@ def evaluate_with_detections(
         )
         event_ids = events.reindex(perturbed.source[test]).to_numpy()
         rows[key] = _setting_summary(fold, scores, decisions, event_ids, target)
+        if extra is not None:
+            rows[key].update(extra(fold, scores))
         detected[key] = detected_events(event_ids, decisions)
     table = pd.DataFrame.from_dict(rows, orient="index")
     ids = pd.Index([], dtype="int64")

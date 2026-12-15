@@ -153,6 +153,7 @@ EVASION_STRATEGIES: dict[str, str] = {
     "spread_and_delay": "Spread splitting with a delayed cash-out",
     "best_response": "Best response",
     "mule_chain": "Mule chain",
+    "shared_mule": "Shared mule",
 }
 EVASION_ABLATIONS: dict[str, str] = {
     "feature": "feature-group ablation",
@@ -171,6 +172,7 @@ EVASION_INDEX = (
     "steps",
     "delay",
     "hops",
+    "thefts",
     "test_log",
     "test_parts",
     "test_steps",
@@ -186,6 +188,9 @@ STRESS_COLUMNS = (
     "cash_out_recall",
     "pr_auc",
     "cheapest_for",
+    "mule_accounts",
+    "mule_share",
+    *(f"account_pr_auc_{aggregation}" for aggregation in AGGREGATIONS),
     "n_features",
     "threshold",
 )

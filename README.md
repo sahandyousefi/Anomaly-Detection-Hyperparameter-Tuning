@@ -184,6 +184,7 @@ fraud-detection evasion --strategy spread-and-delay --parts 4 8 --steps 1 4 --de
 fraud-detection evasion --strategy best-response --parts 2 4 8 --steps 1 2 4 --delays 0 1 6 \
     --output artifacts/evasion
 fraud-detection evasion --strategy mule-chain --hops 0 1 2 4 --steps 1 3 --output artifacts/evasion
+fraud-detection evasion --strategy shared-mule --thefts 1 2 4 8 --output artifacts/evasion
 fraud-detection iterated-response --parts 2 4 8 --steps 1 4 --delays 0 1 6 --rounds 3 \
     --output artifacts/evasion
 fraud-detection evasion-augmentation --parts 4 --steps 2 --output artifacts/evasion
@@ -285,7 +286,7 @@ The tests use the synthetic generator and hand-built fixtures, never the real fi
 - The test period covers a few days and a limited number of frauds. Test metrics should be read with the block bootstrap intervals of `fraud_detection.evaluation.uncertainty`, which resample whole steps.
 - Labels are assumed known for the whole training period; real fraud labels arrive with delay.
 - Test metrics include accounts that also appear in training. The training-overlap segments show how much of the test recall comes from such accounts, but the aggregate metrics are not corrected for it.
-- Evasion is simulated by editing fraudulent rows with four fixed strategies and one combination of two of them; PaySim fraud itself does not adapt to the detector. Augmented training is evaluated on split, spread, and delayed-cash-out edits, and mule chains route each theft through its own intermediate accounts, never through accounts shared with other thefts. The iterated best response lets the adversary respond to refitted models through a cross-fitted probe, without a guarantee of convergence.
+- Evasion is simulated by editing fraudulent rows with five fixed strategies and one combination of two of them; PaySim fraud itself does not adapt to the detector. Augmented training is evaluated on split, spread, and delayed-cash-out edits, and mule chains and shared receiving accounts are tested separately, never in one network. The iterated best response lets the adversary respond to refitted models through a cross-fitted probe, without a guarantee of convergence.
 - The default cost of a missed fraud does not depend on the amount. The amount-weighted alternative assumes that missed funds are not recovered and uses an assumed review cost.
 - The review-capacity policy treats each hourly step as a separate review period. The first-in, first-out queue carries alerts over, and the hour-of-day profile moves capacity between hours under a fixed daily budget, assuming equal review times and, for the alert-matched profile, a daily alert cycle that carries over from validation to test.
 - The planned audit size uses a first-order approximation and the stratum fraud rates of one pilot audit.
