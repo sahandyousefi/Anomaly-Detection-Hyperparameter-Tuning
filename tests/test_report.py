@@ -6,7 +6,12 @@ import pytest
 import yaml
 
 from fraud_detection import cli
-from fraud_detection.report import build_report, drift_section, policy_label
+from fraud_detection.report import (
+    build_report,
+    drift_section,
+    new_accounts_section,
+    policy_label,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -55,6 +60,7 @@ def test_report_covers_training_outputs(outputs: Path) -> None:
         "## Threshold adapted to the estimated fraud rate",
         "## Recall estimated from an audit of unflagged rows",
         "## Detection per fraud event",
+        "## Accounts absent from the training fold",
         "## Ranking of receiving accounts",
         "## Cost curves",
     ):
@@ -299,3 +305,20 @@ def test_cli_report_with_evasion(
     args = ["report", "--run", str(outputs / "model"), "--output", str(target)]
     assert cli.main([*args, "--evasion", str(evasion_dir)]) == 0
     assert "### Best response" in target.read_text()
+
+
+def test_new_accounts_section_omits_undefined_differences() -> None:
+    group = {"rows": 10, "frauds": 2, "recall": 0.5, "precision": None}
+    interval = {"estimate": -0.25, "lower": -0.5, "upper": 0.1, "n_valid": 100}
+    undefined = {"estimate": None, "lower": None, "upper": None, "n_valid": 0}
+    text = new_accounts_section(
+        {
+            "new": group,
+            "seen": group,
+            "recall_difference": interval,
+            "event_recall_difference": undefined,
+        }
+    )
+    assert "| Recall | 0.5 | 0.5 |" in text
+    assert "recall -0.25 [-0.5, 0.1]." in text
+    assert "event recall" not in text

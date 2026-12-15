@@ -70,7 +70,8 @@ Results to be filled from a full PaySim run, with the configuration, package ver
 5. reliability diagrams and Brier scores before and after calibration;
 6. PSI and KS drift of features and scores between the training and test periods;
 7. event recall, recall of the stolen amount, and alerts per detected event at $t^\ast$;
-8. account-level PR-AUC and R-precision of the receiving-account ranking for each aggregation, with the number of candidates and mules.
+8. account-level PR-AUC and R-precision of the receiving-account ranking for each aggregation, with the number of candidates and mules;
+9. recall, precision, PR-AUC, and event recall at $t^\ast$ on test rows whose destination is absent from the training fold, and the recall difference from the other rows with its block bootstrap interval.
 
 Numbers produced on synthetic data (`--synthetic-rows`, or the notebooks without the PaySim file) come from the generator in `fraud_detection.data.synthetic` and are not estimates of these quantities.
 
@@ -150,7 +151,7 @@ The metrics above use the labels of every test row. Two conditions of operation 
 - The test period covers a few days and a limited number of frauds, so differences in test PR-AUC between models need confidence intervals before they are interpreted.
 - Point-in-time features require the earlier transactions of each account at scoring time. A scoring service without that history produces features that differ from training.
 - The threshold assumes the validation and test periods have similar score distributions and prevalence. Score PSI above 0.25 or a sustained change in alert rate calls for re-selecting the threshold or retraining.
-- Test metrics include accounts that also appear in the training fold. The training-overlap segments should be checked before a test recall is taken as the recall on new accounts.
+- Test metrics include accounts that also appear in the training fold. The recall on new destinations (`new_accounts` in `metrics.json`) is the figure to use for accounts the model has not seen, with its interval, since the number of frauds in that group can be small.
 - Recall measured on reviewed alerts alone overstates the recall of the policy, because missed frauds are not reviewed. A random audit of unflagged transactions is required to estimate it, and retraining on reviewed alerts without the audit weights can reinforce the misses of the incumbent.
 - Fraud labels are assumed known for the entire training period of a single training run. The retraining simulation and the label-delay experiment measure the effect of a delay of $d$ steps; the delay itself must be set from the operator's chargeback and investigation times.
 

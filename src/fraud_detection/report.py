@@ -5,7 +5,8 @@ provenance (data source and digest, package version, model, seed), fold
 sizes, validation and test metrics at the chosen threshold, the alert-capacity
 policy when configured, the label-free estimate of the test fraud rate, the
 recall estimated from an audit of unflagged test rows when configured,
-detection per fraud event, block bootstrap intervals, test metrics by segment,
+detection per fraud event, test metrics on accounts absent from training,
+block bootstrap intervals, test metrics by segment,
 validation-to-test drift, and links to the test-fold figures. Tables from
 ``fraud-detection backtest``, ``fraud-detection label-delay``,
 ``fraud-detection retraining``, and the evasion commands (``fraud-detection
@@ -111,6 +112,17 @@ EVENT_ROWS: dict[str, str] = {
     "fraud_amount": "Stolen amount",
     "amount_recall": "Share of the stolen amount in detected events",
     "alerts_per_detected_event": "Fraud alerts per detected event",
+}
+NEW_ACCOUNT_ROWS: dict[str, str] = {
+    "rows": "Test rows",
+    "frauds": "Frauds",
+    "prevalence": "Prevalence",
+    "alerts": "Alerts",
+    "recall": "Recall",
+    "precision": "Precision",
+    "pr_auc": "PR-AUC",
+    "events": "Fraud events",
+    "event_recall": "Event recall",
 }
 AUDIT_ROWS: dict[str, str] = {
     "unflagged": "Unflagged test rows",
@@ -369,6 +381,40 @@ def event_section(event_level: dict[str, Any]) -> str:
         "of its transfer.\n\n"
     )
     return note + "\n".join(lines) + "\n"
+
+
+def new_accounts_section(new_accounts: dict[str, Any]) -> str:
+    """Test metrics on destinations absent from and present in training."""
+    lines = ["| Quantity | New destination | Seen destination |", "|---|---|---|"]
+    lines += [
+        f"| {label} | {_format_value(new_accounts['new'].get(key))} "
+        f"| {_format_value(new_accounts['seen'].get(key))} |"
+        for key, label in NEW_ACCOUNT_ROWS.items()
+    ]
+    note = (
+        "A destination is new when it appears nowhere in the training fold. A "
+        "fraud event is new when the account that receives its transfer is "
+        "new. PR-AUC depends on the prevalence of each group.\n\n"
+    )
+    body = note + "\n".join(lines) + "\n"
+    differences = []
+    for key, label in (
+        ("recall_difference", "recall"),
+        ("event_recall_difference", "event recall"),
+    ):
+        values = new_accounts.get(key)
+        if values is None or values.get("lower") is None:
+            continue
+        differences.append(
+            f"{label} {_format_value(values['estimate'])} "
+            f"{_ranking_interval(values, 'lower', 'upper')}"
+        )
+    if differences:
+        body += (
+            "\nDifference, new minus seen, with a percentile interval of a block "
+            f"bootstrap over the test steps: {'; '.join(differences)}.\n"
+        )
+    return body
 
 
 def _ranking_interval(values: dict[str, Any], lower: str, upper: str) -> str:
@@ -723,6 +769,11 @@ def build_report(
         sections += [
             "## Detection per fraud event\n",
             event_section(metrics["event_level"]),
+        ]
+    if "new_accounts" in metrics:
+        sections += [
+            "## Accounts absent from the training fold\n",
+            new_accounts_section(metrics["new_accounts"]),
         ]
     if "account_ranking" in metrics:
         sections += [

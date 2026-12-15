@@ -100,6 +100,16 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
         assert values["pr_auc_lower"] <= values["pr_auc"] <= values["pr_auc_upper"]
     assert "difference_from_max" not in ranking["max"]
     assert ranking["mean"]["difference_lower"] <= ranking["mean"]["difference_upper"]
+    groups = result.new_accounts
+    cells = result.segments.set_index(["dimension", "segment"])
+    overlap = cells.loc["training_overlap"]
+    unseen = overlap.reindex(["none", "orig_only"])
+    assert groups["new"]["rows"] == unseen["n"].sum()
+    assert groups["new"]["frauds"] == unseen["positives"].sum()
+    totals = {k: groups["new"][k] + groups["seen"][k] for k in ("rows", "events")}
+    assert totals == {"rows": overall["n"], "events": events["events"]}
+    difference = groups["recall_difference"]
+    assert difference["lower"] <= difference["upper"]
 
 
 def test_audit_of_a_small_sample(config_path: Path, tmp_path: Path) -> None:
