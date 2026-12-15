@@ -60,7 +60,8 @@ def test_interactions_sum_to_shap_values(
     np.testing.assert_allclose(
         interactions.sum(axis=2), tree_shap(booster, X).values, atol=1e-4
     )
-    np.testing.assert_allclose(interactions, interactions.transpose(0, 2, 1))
+    # Interactions are float32, so mirrored entries near zero can differ by rounding
+    np.testing.assert_allclose(interactions, interactions.transpose(0, 2, 1), atol=1e-6)
 
 
 def test_lightgbm_tree_path(folds: ModelingFolds) -> None:
