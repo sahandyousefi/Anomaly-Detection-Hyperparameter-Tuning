@@ -226,6 +226,17 @@ def test_retraining_section(outputs: Path, tmp_path: Path) -> None:
     assert "label delay of 12 steps" in section
     assert "| every 24 steps | 6 | 90 | -30 |" in section
     assert "| drift-triggered | 2 | 95 | -25 |" in section
+    assert "share_not_cheaper" not in section
+    path = directory / "retraining_summary.csv"
+    bounds = {
+        "cost_vs_static_lower": [None, -50.0, -40.0],
+        "cost_vs_static_upper": [None, -5.0, 10.0],
+        "share_not_cheaper": [None, 0.01, 0.2],
+    }
+    pd.read_csv(path).assign(**bounds).to_csv(path, index=False)
+    report = build_report(outputs / "model", retraining_dir=directory)
+    assert "paired block bootstrap over the steps of the horizon" in report
+    assert "| every 24 steps | 6 | 90 | -30 | -50 | -5 | 0.01 |" in report
     missing = build_report(outputs / "model", retraining_dir=tmp_path / "none")
     assert "## Retraining policies" not in missing
 

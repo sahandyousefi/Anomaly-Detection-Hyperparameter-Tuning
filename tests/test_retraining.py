@@ -12,7 +12,9 @@ from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.retraining import (
     DRIFT,
     STATIC,
+    RetrainingResult,
     RetrainingSettings,
+    policy_cost_intervals,
     retraining_origins,
     simulate_retraining,
     summarize_retraining,
@@ -32,7 +34,9 @@ def feature_table() -> pd.DataFrame:
     return build_features(df)
 
 
-def _simulate(table: pd.DataFrame, settings: RetrainingSettings = SETTINGS):
+def _run(
+    table: pd.DataFrame, settings: RetrainingSettings = SETTINGS
+) -> RetrainingResult:
     return simulate_retraining(
         table,
         feature_columns(),
@@ -46,9 +50,20 @@ def _simulate(table: pd.DataFrame, settings: RetrainingSettings = SETTINGS):
     )
 
 
+def _simulate(
+    table: pd.DataFrame, settings: RetrainingSettings = SETTINGS
+) -> pd.DataFrame:
+    return _run(table, settings).windows
+
+
 @pytest.fixture(scope="module")
-def results(feature_table: pd.DataFrame) -> pd.DataFrame:
-    return _simulate(feature_table)
+def result(feature_table: pd.DataFrame) -> RetrainingResult:
+    return _run(feature_table)
+
+
+@pytest.fixture(scope="module")
+def results(result: RetrainingResult) -> pd.DataFrame:
+    return result.windows
 
 
 @pytest.mark.parametrize(
@@ -127,6 +142,62 @@ def test_summary_pools_the_windows(results: pd.DataFrame) -> None:
         assert row["recall"] == pytest.approx(
             policy["tp"].sum() / policy["test_positives"].sum()
         )
+
+
+def test_step_costs_add_up_to_the_window_costs(result: RetrainingResult) -> None:
+    costs = result.step_costs
+    assert costs.index.tolist() == list(range(73, 121))
+    for row in result.windows.itertuples():
+        window = costs.loc[row.window_start : row.window_end, row.cadence]
+        assert window.sum() == pytest.approx(row.cost)
+
+
+def test_cost_intervals_resample_steps_in_pairs() -> None:
+    rng = np.random.default_rng(0)
+    static = rng.poisson(5, 60).astype(float)
+    costs = pd.DataFrame(
+        {STATIC: static, 24: static - 1.0, 48: rng.permutation(static)},
+        index=range(60),
+    )
+    table = policy_cost_intervals(costs, n_resamples=400, seed=1)
+    assert table.index.tolist() == [24, 48]
+    # A constant saving per step has no sampling variation once paired
+    constant = table.loc[24]
+    assert constant["cost_vs_static"] == -60.0
+    assert constant["cost_vs_static_lower"] == constant["cost_vs_static_upper"] == -60.0
+    assert constant["share_not_cheaper"] == 0.0
+    # Reordering the same costs leaves the total unchanged
+    assert table.loc[48, "cost_vs_static"] == 0.0
+    assert table.loc[48, "cost_vs_static_lower"] < 0
+    assert table.loc[48, "cost_vs_static_upper"] > 0
+
+
+def test_cost_interval_width_matches_the_standard_error() -> None:
+    rng = np.random.default_rng(3)
+    gain = rng.normal(-0.2, 1.0, 400)
+    costs = pd.DataFrame({STATIC: np.zeros(400), 24: gain})
+    row = policy_cost_intervals(costs, n_resamples=4_000, seed=2).loc[24]
+    half_width = (row["cost_vs_static_upper"] - row["cost_vs_static_lower"]) / 2
+    assert half_width == pytest.approx(1.96 * gain.std() * np.sqrt(400), rel=0.06)
+
+
+def test_cost_intervals_need_the_static_policy(result: RetrainingResult) -> None:
+    with pytest.raises(ValueError, match="static"):
+        policy_cost_intervals(result.step_costs.drop(columns=STATIC))
+    with pytest.raises(ValueError, match="confidence"):
+        policy_cost_intervals(result.step_costs, confidence=0.0)
+
+
+def test_summary_carries_the_intervals(result: RetrainingResult) -> None:
+    intervals = policy_cost_intervals(result.step_costs, n_resamples=50)
+    summary = summarize_retraining(result.windows, intervals)
+    assert np.isnan(summary.loc[STATIC, "cost_vs_static_lower"])
+    for cadence in (12, 24):
+        row = summary.loc[cadence]
+        assert row["cost_vs_static"] == pytest.approx(
+            intervals.loc[cadence, "cost_vs_static"]
+        )
+        assert row["cost_vs_static_lower"] <= row["cost_vs_static_upper"]
 
 
 def test_summary_without_static_policy(results: pd.DataFrame) -> None:
@@ -288,6 +359,9 @@ def test_cli_retraining_with_synthetic_rows(tmp_path: Path) -> None:
     assert len(results) == 4
     summary = pd.read_csv(out / "retraining_summary.csv", index_col="cadence")
     assert summary.loc[0, "refits"] == 1
+    assert summary.loc[96, "cost_vs_static_lower"] <= summary.loc[96, "cost_vs_static"]
+    step_costs = pd.read_csv(out / "retraining_step_costs.csv", index_col="step")
+    assert len(step_costs) == 192
     assert (out / "retraining.md").read_text().startswith("## Policies")
     run = json.loads((out / "retraining_run.json").read_text())
     assert run["synthetic_data"] is True

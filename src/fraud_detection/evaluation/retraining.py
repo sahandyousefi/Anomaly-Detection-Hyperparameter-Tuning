@@ -52,6 +52,16 @@ misclassification cost at the model's own threshold. The summary pools the
 confusion counts over the horizon: total cost, its difference from the
 static policy, pooled recall and precision, and the number of refits. Refits
 at the same origin are identical across policies, so each is fitted once.
+
+With :math:`c^r_\tau` the cost of policy :math:`r` in step :math:`\tau`, the
+cost difference from the static policy is
+:math:`D_r = \sum_\tau (c^r_\tau - c^0_\tau)`. Its interval comes from a
+paired block bootstrap over the steps of the horizon: a replicate draws
+multiplicities :math:`m_\tau` and gives
+:math:`D^\ast_r = \sum_\tau m_\tau (c^r_\tau - c^0_\tau)`, with the same
+multiplicities for every policy. The fitted models, their thresholds, and the
+refit times are held fixed, so the interval describes the sampling of
+transactions in the horizon and not the variation of training.
 """
 
 from __future__ import annotations
@@ -69,9 +79,11 @@ from fraud_detection.data.split import StepBoundaries, split_by_boundaries
 from fraud_detection.evaluation.metrics import pr_auc
 from fraud_detection.evaluation.thresholds import (
     ThresholdChoice,
+    apply_threshold,
     evaluate_threshold,
     select_threshold,
 )
+from fraud_detection.evaluation.uncertainty import _interval, resample_multiplicities
 from fraud_detection.models.base import FraudModel, fit_model
 from fraud_detection.monitoring.change_detection import (
     DEFAULT_DELTA,
@@ -140,6 +152,28 @@ class RetrainingSettings:
                     f"Cadence {cadence} is not {DRIFT}, 0, or a positive multiple "
                     f"of window_steps ({self.window_steps})."
                 )
+
+
+@dataclass(frozen=True)
+class RetrainingResult:
+    """Outcome of the simulation per window and per step.
+
+    Attributes
+    ----------
+    windows
+        One row per cadence and window with the window bounds, the origin
+        and age (steps since the refit) of the model in force, the window
+        size and fraud count, whether a drift alarm was raised in the window
+        (always false for scheduled policies), the threshold, PR-AUC, recall,
+        precision, cost, normalised cost, and the confusion counts ``tp``,
+        ``fp``, ``fn``.
+    step_costs
+        Misclassification cost per step of the horizon (index) and cadence
+        (columns), zero in steps without transactions.
+    """
+
+    windows: pd.DataFrame
+    step_costs: pd.DataFrame
 
 
 @dataclass(frozen=True)
@@ -242,7 +276,7 @@ def _score_window(
     target: str,
     evaluation: EvaluationConfig,
     time_column: str,
-) -> tuple[dict[str, float], pd.Series]:
+) -> tuple[dict[str, float], pd.Series, pd.Series]:
     y = window[target].to_numpy()
     if y.size == 0:
         undefined = ("pr_auc", "recall", "precision", "normalized_cost")
@@ -254,7 +288,7 @@ def _score_window(
             "fp": 0,
             "fn": 0,
         }
-        return empty, refit.reference.iloc[:0]
+        return empty, refit.reference.iloc[:0], refit.reference.iloc[:0]
     scores = np.asarray(refit.model.predict_scores(window[list(features)]))
     report = evaluate_threshold(y, scores, refit.choice, evaluation)
     metrics = {
@@ -268,7 +302,15 @@ def _score_window(
         "fp": report["fp"],
         "fn": report["fn"],
     }
-    return metrics, _step_means(scores, window[time_column])
+    flagged = apply_threshold(scores, refit.choice.threshold).astype(bool)
+    row_costs = np.where(
+        y == 1,
+        evaluation.cost_false_negative * ~flagged,
+        evaluation.cost_false_positive * flagged,
+    )
+    steps = window[time_column]
+    step_costs = pd.Series(row_costs).groupby(steps.to_numpy()).sum()
+    return metrics, _step_means(scores, steps), step_costs
 
 
 def simulate_retraining(
@@ -282,7 +324,7 @@ def simulate_retraining(
     settings: RetrainingSettings,
     time_column: str = "step",
     seed: int = 0,
-) -> pd.DataFrame:
+) -> RetrainingResult:
     """Score every evaluation window under each retraining policy.
 
     Parameters
@@ -308,13 +350,8 @@ def simulate_retraining(
 
     Returns
     -------
-    pandas.DataFrame
-        One row per cadence and window with the window bounds, the origin
-        and age (steps since the refit) of the model in force, the window
-        size and fraud count, whether a drift alarm was raised in the window
-        (always false for scheduled policies), the threshold, PR-AUC, recall,
-        precision, cost, normalised cost, and the confusion counts ``tp``,
-        ``fp``, ``fn``.
+    RetrainingResult
+        Metrics per cadence and window, and cost per cadence and step.
 
     Raises
     ------
@@ -335,7 +372,7 @@ def simulate_retraining(
             f"before the horizon; at least {settings.min_train_steps} are required."
         )
     refits: dict[int, _Refit | None] = {}
-    scored: dict[tuple[int, int], tuple[dict[str, float], pd.Series]] = {}
+    scored: dict[tuple[int, int], tuple[dict[str, float], pd.Series, pd.Series]] = {}
 
     def refit_at(origin: int) -> _Refit | None:
         if origin not in refits:
@@ -362,6 +399,9 @@ def simulate_retraining(
             "the training or validation period lacks one class."
         )
     rows = []
+    horizon = pd.RangeIndex(start, last_step + 1, name=time_column)
+    step_costs = pd.DataFrame(0.0, index=horizon, columns=list(settings.cadences))
+    step_costs.columns.name = "cadence"
     for cadence in settings.cadences:
         origins = set(retraining_origins(start, last_step, cadence))
         in_force = start
@@ -384,7 +424,8 @@ def simulate_retraining(
                     evaluation,
                     time_column,
                 )
-            metrics, step_means = scored[key]
+            metrics, step_means, costs = scored[key]
+            step_costs.loc[costs.index, cadence] = costs
             if cadence == DRIFT:
                 monitored.append(step_means)
                 # A failed refit leaves the alarm standing, so the next
@@ -403,24 +444,89 @@ def simulate_retraining(
                     **metrics,
                 }
             )
-    return pd.DataFrame(rows)
+    return RetrainingResult(pd.DataFrame(rows), step_costs)
 
 
-def summarize_retraining(results: pd.DataFrame) -> pd.DataFrame:
+def policy_cost_intervals(
+    step_costs: pd.DataFrame,
+    n_resamples: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """Paired block bootstrap of the cost difference from the static policy.
+
+    Parameters
+    ----------
+    step_costs
+        Cost per step (index) and cadence (columns), as in
+        :class:`RetrainingResult`; must include the static policy.
+    n_resamples
+        Number of bootstrap replicates.
+    confidence
+        Coverage of the percentile interval, in (0, 1).
+    seed
+        Seed of the resampling generator.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Indexed by cadence, the static policy left out, with the columns
+        ``cost_vs_static``, ``cost_vs_static_lower``,
+        ``cost_vs_static_upper``, and ``share_not_cheaper``, the share of
+        replicates in which the policy costs at least as much as the static
+        one. The intervals are not adjusted for the number of policies.
+    """
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be in (0, 1).")
+    if STATIC not in step_costs:
+        raise ValueError("The static policy is needed as the reference.")
+    differences = step_costs.drop(columns=STATIC).sub(step_costs[STATIC], axis=0)
+    multiplicities = resample_multiplicities(
+        len(step_costs), n_resamples, np.random.default_rng(seed)
+    )
+    replicates = multiplicities @ differences.to_numpy()
+    rows = {}
+    for i, cadence in enumerate(differences):
+        interval = _interval(
+            float(differences[cadence].sum()), replicates[:, i], confidence
+        )
+        rows[cadence] = {
+            "cost_vs_static": interval.estimate,
+            "cost_vs_static_lower": interval.lower,
+            "cost_vs_static_upper": interval.upper,
+            "share_not_cheaper": float(np.mean(replicates[:, i] >= 0)),
+        }
+    columns = [
+        "cost_vs_static",
+        "cost_vs_static_lower",
+        "cost_vs_static_upper",
+        "share_not_cheaper",
+    ]
+    table = pd.DataFrame.from_dict(rows, orient="index", columns=columns)
+    table.index.name = "cadence"
+    return table
+
+
+def summarize_retraining(
+    results: pd.DataFrame, intervals: pd.DataFrame | None = None
+) -> pd.DataFrame:
     """Pooled cost and detection rates of each policy over the horizon.
 
     Parameters
     ----------
     results
-        Output of :func:`simulate_retraining`.
+        ``windows`` table of :func:`simulate_retraining`.
+    intervals
+        Output of :func:`policy_cost_intervals`, added to the summary when
+        given.
 
     Returns
     -------
     pandas.DataFrame
         One row per cadence with the number of refits, total cost, its
         difference from the static policy (NaN if the static policy was not
-        simulated), pooled recall and precision, and the mean and minimum
-        window PR-AUC.
+        simulated) with its interval if given, pooled recall and precision,
+        and the mean and minimum window PR-AUC.
     """
     grouped = results.groupby("cadence", sort=False)
     summary = pd.DataFrame(
@@ -440,13 +546,19 @@ def summarize_retraining(results: pd.DataFrame) -> pd.DataFrame:
     summary["precision"] = (summary["tp"] / flagged).where(flagged > 0)
     static = summary.loc[STATIC, "total_cost"] if STATIC in summary.index else np.nan
     summary.insert(2, "cost_vs_static", summary["total_cost"] - static)
+    if intervals is not None:
+        bounds = intervals.drop(columns="cost_vs_static").reindex(summary.index)
+        for offset, column in enumerate(bounds):
+            summary.insert(3 + offset, column, bounds[column])
     return summary
 
 
 __all__ = [
     "DRIFT",
     "STATIC",
+    "RetrainingResult",
     "RetrainingSettings",
+    "policy_cost_intervals",
     "retraining_origins",
     "simulate_retraining",
     "summarize_retraining",

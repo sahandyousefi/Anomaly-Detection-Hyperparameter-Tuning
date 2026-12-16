@@ -93,13 +93,13 @@ The label-free alarms respond to any change of the score distribution. A rise in
 
 ### Retraining policy
 
-`fraud-detection retraining` compares, over the last steps of the log, a static model, refits every $r$ steps, and refits triggered by a Page-Hinkley alarm on the mean score of the model in force. Each refit trains and validates only on labels that have matured $d$ steps before its origin. The policy is chosen by pooled misclassification cost over the horizon, with the number of refits as the tie-breaker, since each refit has an operational cost that the simulation does not price. A refitted model replaces the one in use only after `fraud-detection compare-runs` on a common test period: an exact McNemar test on the alert decisions (McNemar, 1947) and a paired block bootstrap interval of the PR-AUC difference.
+`fraud-detection retraining` compares, over the last steps of the log, a static model, refits every $r$ steps, and refits triggered by a Page-Hinkley alarm on the mean score of the model in force. Each refit trains and validates only on labels that have matured $d$ steps before its origin. The policy is chosen by pooled misclassification cost over the horizon, with the number of refits as the tie-breaker, since each refit has an operational cost that the simulation does not price. The cost difference of each policy from the static model is read with its interval; an interval that contains zero means that the horizon does not show a saving from refitting. A refitted model replaces the one in use only after `fraud-detection compare-runs` on a common test period: an exact McNemar test on the alert decisions (McNemar, 1947) and a paired block bootstrap interval of the PR-AUC difference.
 
 The cadence, label delay, and alarm settings to adopt are to be filled from a full PaySim run, together with the policy table that `fraud-detection report --retraining` renders.
 
 ### Limits of the evidence
 
-- The PaySim log spans about thirty days, so the horizon holds only a few refits, and the policies share data and models, so the cost differences carry no sampling interval.
+- The PaySim log spans about thirty days, so the horizon holds only a few refits. The interval of each cost difference from the static model is a paired block bootstrap over the steps of the horizon with the fitted models held fixed; it leaves out the variation of training and of the refit times, and it is not adjusted for the number of policies.
 - The fraud mechanism of PaySim does not change over the month. The simulation measures how threshold and model variance accumulate between refits, not how fast a policy adapts to new fraud patterns.
 - The Page-Hinkley defaults are set in reference standard deviations and checked on synthetic logs. Their false-alarm rate on real traffic depends on the step-to-step variability of the reference period, which is short.
 - The label delay $d$ is an assumption. Chargeback and investigation times are not recorded in PaySim.

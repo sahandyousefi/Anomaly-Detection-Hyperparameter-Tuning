@@ -2,8 +2,11 @@
 
 Runs :func:`~fraud_detection.evaluation.retraining.simulate_retraining` for
 the configured model. Written to the output directory: ``retraining.csv``
-with one row per policy and window, ``retraining_summary.csv`` with the
-pooled results of each policy, both tables as ``retraining.md``, and
+with one row per policy and window, ``retraining_step_costs.csv`` with the
+cost of each policy per step, ``retraining_summary.csv`` with the pooled
+results of each policy and, when ``evaluation.bootstrap_resamples`` is
+positive, the block bootstrap interval of its cost difference from the static
+policy, the window and summary tables as ``retraining.md``, and
 ``retraining_run.json`` with the settings and data source.
 
 Usage::
@@ -30,7 +33,9 @@ from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.retraining import (
     DRIFT,
     STATIC,
+    RetrainingResult,
     RetrainingSettings,
+    policy_cost_intervals,
     simulate_retraining,
     summarize_retraining,
 )
@@ -43,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 def retraining_from_config(
     df: pd.DataFrame, config: Config, settings: RetrainingSettings
-) -> pd.DataFrame:
+) -> RetrainingResult:
     """Build features and simulate every retraining policy.
 
     Parameters
@@ -57,7 +62,7 @@ def retraining_from_config(
 
     Returns
     -------
-    pandas.DataFrame
+    RetrainingResult
         Output of
         :func:`~fraud_detection.evaluation.retraining.simulate_retraining`.
     """
@@ -77,8 +82,39 @@ def retraining_from_config(
     )
 
 
+def summary_with_intervals(result: RetrainingResult, config: Config) -> pd.DataFrame:
+    """Pooled results per policy, with cost intervals when configured.
+
+    Parameters
+    ----------
+    result
+        Output of :func:`retraining_from_config`.
+    config
+        Source of the number of replicates, the confidence level, and the
+        seed.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Output of
+        :func:`~fraud_detection.evaluation.retraining.summarize_retraining`.
+        The intervals need the static policy and at least one other.
+    """
+    evaluation = config.evaluation
+    policies = result.step_costs.columns
+    intervals = None
+    if evaluation.bootstrap_resamples > 0 and STATIC in policies and len(policies) > 1:
+        intervals = policy_cost_intervals(
+            result.step_costs,
+            evaluation.bootstrap_resamples,
+            evaluation.confidence_level,
+            config.seed,
+        )
+    return summarize_retraining(result.windows, intervals)
+
+
 def save_retraining(
-    results: pd.DataFrame,
+    result: RetrainingResult,
     config: Config,
     settings: RetrainingSettings,
     output_dir: Path,
@@ -88,12 +124,14 @@ def save_retraining(
     output_dir.mkdir(parents=True, exist_ok=True)
     paths = {
         "csv": output_dir / "retraining.csv",
+        "step_costs": output_dir / "retraining_step_costs.csv",
         "summary": output_dir / "retraining_summary.csv",
         "markdown": output_dir / "retraining.md",
         "run": output_dir / "retraining_run.json",
     }
-    summary = summarize_retraining(results)
-    results.to_csv(paths["csv"], index=False)
+    summary = summary_with_intervals(result, config)
+    result.windows.to_csv(paths["csv"], index=False)
+    result.step_costs.to_csv(paths["step_costs"])
     summary.to_csv(paths["summary"])
     paths["markdown"].write_text(
         "## Policies over the horizon\n\n"
@@ -101,7 +139,7 @@ def save_retraining(
         "Page-Hinkley alarm on the per-step mean score.\n\n"
         + markdown_table(summary)
         + "\n## Windows\n\n"
-        + markdown_table(results.set_index(["cadence", "window_start"]))
+        + markdown_table(result.windows.set_index(["cadence", "window_start"]))
     )
     run = {
         "package_version": __version__,
@@ -110,6 +148,8 @@ def save_retraining(
         "model": config.model.name,
         "resampling": config.resampling.method,
         "threshold_strategy": config.evaluation.threshold_strategy,
+        "bootstrap_resamples": config.evaluation.bootstrap_resamples,
+        "confidence_level": config.evaluation.confidence_level,
         "settings": asdict(settings),
     }
     paths["run"].write_text(json.dumps(run, indent=2) + "\n")
@@ -214,12 +254,12 @@ def run_from_args(args: argparse.Namespace) -> int:
         drift_threshold=_override(args.ph_threshold, config.monitoring.ph_threshold),
     )
     df = load_dataset(config, args.synthetic_rows)
-    results = retraining_from_config(df, config, settings)
+    result = retraining_from_config(df, config, settings)
     output = args.output or config.paths.artifacts / "retraining"
     paths = save_retraining(
-        results, config, settings, output, args.synthetic_rows is not None
+        result, config, settings, output, args.synthetic_rows is not None
     )
-    summary = summarize_retraining(results)
+    summary = summarize_retraining(result.windows)
     best = summary["total_cost"].idxmin()
     logger.info(
         "Lowest total cost %.1f with cadence %d; tables in %s",

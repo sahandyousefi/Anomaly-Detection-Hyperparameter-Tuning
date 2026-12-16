@@ -624,6 +624,13 @@ def retraining_section(retraining_dir: Path) -> str | None:
             "the horizon; `cost_vs_static` is the difference to the static "
             "model.\n\n"
         )
+        if "cost_vs_static_lower" in summary:
+            intro = intro.rstrip() + (
+                " Its bounds come from a paired block bootstrap over the steps of "
+                "the horizon with the fitted models held fixed, and "
+                "`share_not_cheaper` is the share of replicates in which the "
+                "policy costs at least as much as the static model.\n\n"
+            )
         if run.get("synthetic_data"):
             intro = "Simulated on synthetic data. " + intro
     return intro + markdown_table(summary)
