@@ -247,7 +247,27 @@ $$
 \sum_{h=0}^{23} B_h = 24 B, \qquad B_h \propto w_h,
 $$
 
-with the $B_h$ rounded by the largest remainder so that the daily total is exact. With `evaluation.review_capacity_profile: alert_matched`, the weights $w_h$ are the shares of validation alerts raised in each hour; 24 non-negative numbers give an operator profile instead. The training run evaluates the profile in both settings of the flat budget, the capped rule with $B_{h(\tau)}$ alerts in step $\tau$ and the review queue with $B_{h(\tau)}$ reviews in step $\tau$, and writes recall, backlog, and review delay next to those of the flat budget to `metrics.json` and the run report. The threshold and the daily budget are held fixed, so differences come from the timing of capacity alone. The alert-matched profile assumes that the daily cycle of alerts is the same in the validation and test periods, and both profiles assume that every review takes the same time.
+with the $B_h$ rounded by the largest remainder so that the daily total is exact. With `evaluation.review_capacity_profile: alert_matched`, the weights $w_h$ are the shares of validation alerts raised in each hour; 24 non-negative numbers give an operator profile instead. The training run evaluates the profile in both settings of the flat budget, the capped rule with $B_{h(\tau)}$ alerts in step $\tau$ and the review queue with $B_{h(\tau)}$ reviews in step $\tau$, and writes recall, backlog, and review delay next to those of the flat budget to `metrics.json` and the run report. The threshold and the daily budget are held fixed, so differences come from the timing of capacity alone. The alert-matched profile assumes that the daily cycle of alerts is the same in the validation and test periods, and the profile comparison assumes that every review takes the same time.
+
+**Unequal review times.** An alert on a large transfer may take longer to clear than one on a small cash-out. With $w_i$ the review time of alert $i$ in standard reviews and $B$ the review work done per step, let $A_\tau$ be the work of all alerts that have arrived up to step $\tau$. The work done up to $\tau$ is
+
+$$
+S_\tau = \min(S_{\tau - 1} + B, \; A_\tau),
+$$
+
+and alert $i$ is reviewed at the first step where $S_\tau$ reaches the total work of the alerts up to and including $i$ in queue order, so a review may span several steps. With $w_i = 1$ this is the queue above. The comparison (`fraud_detection.evaluation.review_times`) uses
+
+$$
+w_i = \frac{m_{c(i)}}{\bar{m}} \, \varepsilon_i, \qquad \log \varepsilon_i \sim N\left(-\tfrac{\sigma^2}{2}, \sigma^2\right), \qquad \sigma^2 = \log(1 + v^2),
+$$
+
+with $m_c$ the relative review time of transaction type $c$ (`evaluation.review_time_by_type`), $\bar{m}$ its mean over the alerts, and $v$ the coefficient of variation of the random factor (`evaluation.review_time_cv`), for which $\mathbb{E}[\varepsilon_i] = 1$. The expected work is therefore the number of alerts under every setting, and a difference from the equal-time queue comes from the spread and the order of the review times. Queueing theory gives the expected direction: in the stationary M/G/1 queue with utilisation $\rho < 1$ and mean review time $1 / B$, the mean wait before service is
+
+$$
+\frac{\rho}{B (1 - \rho)} \cdot \frac{1 + v^2}{2}
+$$
+
+(Kleinrock, 1975), so it grows with the variance of the review time and grows faster when the team is close to full load. The simulation does not need the stationarity and Poisson arrivals of that formula, which PaySim alerts do not satisfy. The run reports the backlog and the review delay under equal, type-dependent, and random times, the last as means over `evaluation.review_time_draws` draws with the central range over draws for the maximum backlog and the mean delay. That range holds the alerts fixed and describes the review times alone. The model treats the team as one server of rate $B$. With several reviewers, a long review occupies one of them while the others continue, so the single server overstates the delay that one long review causes to the alerts behind it. The durations are assumed independent of the label given the type; $m_c$ and $v$ are operating assumptions, since PaySim records no reviews.
 
 ### Stability over time
 
@@ -500,7 +520,7 @@ and an alarm is raised when $\mathrm{PH}_t > \lambda$; the downward test is symm
 - **Adversarial behaviour.** PaySim fraud does not adapt to the detector. The evasion stress tests edit only the fraudulent rows, with the rest of the traffic fixed, and cover five hand-chosen strategies and the combination of spread splitting with a delayed cash-out. The best response lets each event choose its cheapest edit, but only within a finite budget of that family and with the detection of each event read from a log in which every event takes the same edit. The iterated best response lets the adversary respond to refitted models, but its probe is cross-fitted on blocks of the training fold, and it is a heuristic without a convergence guarantee. Synthetic logs hold too few test thefts to read its results (three events in a run of 40,000 synthetic rows with three rounds), so such runs only check that the procedure executes.
 - **Events and accounts.** Event pairing and the mule definition of the main protocol rely on the two-hop pattern of the simulator, in which every theft passes through one receiving account in one step. The mule-chain stress test covers chains whose hops span one or several steps, and the chain-aware pairing can link hops up to $g$ steps apart, but $g$ is set by hand and merges thefts that reuse an account within that span. The shared-mule stress test groups consecutive thefts without controlling how long one account stays in use, is not combined with chains, and leaves the balance columns of the shared account as they were. The account ranking scores the receivers of a transfer only.
 - **Cost model.** The unit-cost objective ignores the amount. The amount-weighted objective assumes no recovery of missed funds and a constant review cost $c_R$ that is not estimated from data.
-- **Review capacity.** The capped rule treats each hourly step as an independent review period. The review queue carries work over, and the hour-of-day profile moves capacity between hours under a fixed daily budget, but the alert-matched profile assumes that the daily cycle of alerts carries over from validation to test, and every review is assumed to take the same time.
+- **Review capacity.** The capped rule treats each hourly step as an independent review period. The review queue carries work over, and the hour-of-day profile moves capacity between hours under a fixed daily budget, but the alert-matched profile assumes that the daily cycle of alerts carries over from validation to test. Review times may differ between alerts in the queue, but not in the capped rule or in the profile comparison, their distribution is assumed, and the team is modelled as a single server.
 - **Account history in scoring.** Point-in-time features need the earlier transactions of each account. A scoring process without that history computes different features from those seen in training.
 - **Independence of folds.** The embargo between periods is optional, and short-range dependence across the boundary is not modelled in the split. The training-overlap segments and the new-account metrics show how much test performance comes from accounts seen in training, but the headline metrics still include those accounts.
 - **Audit planning.** The planned audit size rests on a first-order approximation and on pilot rates from one period; it is a guide to the order of magnitude of the audit, not a guarantee of the interval width in the next period.
@@ -562,6 +582,8 @@ Horvitz, D. G., and Thompson, D. J. (1952). A generalization of sampling without
 Ke, G., Meng, Q., Finley, T., Wang, T., Chen, W., Ma, W., Ye, Q., and Liu, T.-Y. (2017). LightGBM: A highly efficient gradient boosting decision tree. *Advances in Neural Information Processing Systems 30*.
 
 Kingma, D. P., and Welling, M. (2014). Auto-encoding variational Bayes. *International Conference on Learning Representations*.
+
+Kleinrock, L. (1975). *Queueing Systems, Volume 1: Theory*. Wiley.
 
 Kunsch, H. R. (1989). The jackknife and the bootstrap for general stationary observations. *The Annals of Statistics*, 17(3), 1217-1241.
 
