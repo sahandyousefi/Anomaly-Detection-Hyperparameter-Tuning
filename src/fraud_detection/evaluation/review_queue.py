@@ -30,6 +30,21 @@ Per step, the exposed fraud amount is the sum of the amounts of the frauds in
 in amount-steps, with censored delays for unreviewed frauds. The amount of
 a PaySim fraud is moved within its step, so :math:`E` measures how long a
 fraud remains unconfirmed rather than money that could still be stopped.
+
+Reviews take equal time by default. With a duration :math:`w_i > 0` per alert,
+in units of one standard review, :math:`B_\tau` is the amount of review work
+done in a step. With :math:`A_\tau` the work that has arrived up to step
+:math:`\tau`, the work done up to that step is
+
+.. math::
+
+    S_\tau = \min(S_{\tau - 1} + B_\tau, A_\tau),
+
+and alert :math:`i` is reviewed in the first step where :math:`S_\tau` reaches
+the work of every alert up to and including :math:`i` in queue order. A review
+can therefore start in one step and end in a later one, and the team is
+treated as one server of rate :math:`B_\tau`. Durations of 1 give the
+equal-time queue.
 """
 
 from __future__ import annotations
@@ -51,14 +66,16 @@ class QueueResult:
     ----------
     steps
         Indexed by step, with columns ``capacity``, ``arrivals``,
-        ``reviewed``, ``backlog``, and ``exposed_fraud_amount`` (end of
-        step).
+        ``reviewed``, ``backlog``, ``backlog_work`` (duration left in the
+        queue), and ``exposed_fraud_amount``, the last three at the end of
+        the step.
     alerts
         One row per alert in queue order, with columns ``row``, ``step``,
-        ``score``, ``fraud``, ``amount``, ``review_step`` (NaN if unreviewed),
-        and ``delay`` (censored at the last step if unreviewed).
+        ``score``, ``fraud``, ``amount``, ``duration``, ``review_step`` (NaN
+        if unreviewed), and ``delay`` (censored at the last step if
+        unreviewed).
     capacity
-        Mean reviews available per step over the horizon, equal to the
+        Mean review work available per step over the horizon, equal to the
         constant capacity when no profile is used.
     """
 
@@ -84,6 +101,17 @@ def _validate(
     if not np.issubdtype(t.dtype, np.integer):
         raise ValueError("Steps must be integers.")
     return y.astype(bool), s, t.astype(np.int64), a
+
+
+def _validate_durations(durations: ArrayLike | None, n_rows: int) -> np.ndarray:
+    if durations is None:
+        return np.ones(n_rows)
+    w = np.asarray(durations, dtype=float)
+    if w.shape != (n_rows,):
+        raise ValueError("durations must have one value per row.")
+    if not (np.isfinite(w) & (w > 0)).all():
+        raise ValueError("durations must be positive and finite.")
+    return w
 
 
 def step_capacity(horizon: np.ndarray, capacity: int | ArrayLike) -> np.ndarray:
@@ -126,6 +154,7 @@ def simulate_queue(
     amount: ArrayLike,
     threshold: float,
     capacity: int | ArrayLike,
+    durations: ArrayLike | None = None,
 ) -> QueueResult:
     """Review the alerts at or above ``threshold`` with ``capacity`` per step.
 
@@ -142,8 +171,11 @@ def simulate_queue(
     threshold
         Rows with a score at or above it raise an alert.
     capacity
-        Alerts reviewed per step, at least 1, or an hour-of-day profile of 24
-        integers (see :func:`step_capacity`).
+        Standard reviews per step, at least 1, or an hour-of-day profile of
+        24 integers (see :func:`step_capacity`).
+    durations
+        Review duration of each row in standard reviews; only those of the
+        alerts are used. Every review has duration 1 when ``None``.
 
     Returns
     -------
@@ -151,6 +183,7 @@ def simulate_queue(
         The horizon runs from the first to the last step of ``steps``.
     """
     y, s, t, a = _validate(y_true, y_score, steps, amount)
+    w = _validate_durations(durations, len(s))
     first, last = int(t.min()), int(t.max())
     alert_rows = np.flatnonzero(s >= threshold)
     # lexsort: last key is primary, so arrival step first, then score descending
@@ -159,17 +192,16 @@ def simulate_queue(
     horizon = np.arange(first, last + 1)
     available = step_capacity(horizon, capacity)
     arrivals = np.bincount(arrival - first, minlength=len(horizon))
-    review_step = np.full(len(order), np.nan)
-    reviewed = np.zeros(len(horizon), dtype=np.int64)
-    head = tail = 0
-    for i, step in enumerate(horizon):
-        tail += arrivals[i]
-        n = min(int(available[i]), tail - head)
-        review_step[head : head + n] = step
-        reviewed[i] = n
-        head += n
     queued_end = np.cumsum(arrivals)
+    duration = w[order]
+    work_through = np.cumsum(duration)
+    arrived_work = np.r_[0.0, work_through][queued_end]
+    done_work = _work_done(arrived_work, available)
+    done_index = _completion_index(work_through, done_work, arrival - first)
+    reviewed = np.bincount(done_index, minlength=len(horizon) + 1)[: len(horizon)]
     reviewed_end = np.cumsum(reviewed)
+    # Index len(horizon) marks alerts still waiting after the last step
+    review_step = np.r_[horizon.astype(float), np.nan][done_index]
     delay = np.where(np.isnan(review_step), last, review_step) - arrival
     fraud = y[order]
     alerts = pd.DataFrame(
@@ -179,6 +211,7 @@ def simulate_queue(
             "score": s[order],
             "fraud": fraud,
             "amount": a[order],
+            "duration": duration,
             "review_step": review_step,
             "delay": delay.astype(float),
         }
@@ -189,6 +222,7 @@ def simulate_queue(
             "arrivals": arrivals,
             "reviewed": reviewed,
             "backlog": queued_end - reviewed_end,
+            "backlog_work": arrived_work - done_work,
             "exposed_fraud_amount": _exposed_amount(
                 alerts, horizon, queued_end, reviewed_end
             ),
@@ -196,6 +230,26 @@ def simulate_queue(
         index=pd.Index(horizon, name="step"),
     )
     return QueueResult(step_frame, alerts, float(available.mean()))
+
+
+def _work_done(arrived_work: np.ndarray, available: np.ndarray) -> np.ndarray:
+    done = np.empty(len(arrived_work))
+    total = 0.0
+    for i, (arrived, capacity) in enumerate(zip(arrived_work, available, strict=True)):
+        total = min(total + capacity, arrived)
+        done[i] = total
+    return done
+
+
+def _completion_index(
+    work_through: np.ndarray, done_work: np.ndarray, arrival_index: np.ndarray
+) -> np.ndarray:
+    if not len(work_through):
+        return np.empty(0, dtype=np.int64)
+    # Cumulative sums of fractional durations carry rounding error
+    tolerance = 1e-9 * max(1.0, work_through[-1])
+    index = np.searchsorted(done_work, work_through - tolerance, side="left")
+    return np.maximum(index, arrival_index)
 
 
 def _exposed_amount(
@@ -221,7 +275,7 @@ def summarize_queue(result: QueueResult) -> dict[str, float]:
     Returns
     -------
     dict
-        ``capacity`` (mean per step), ``alerts``, ``reviewed``, ``unreviewed``,
+        ``capacity`` (mean work per step), ``alerts``, ``reviewed``, ``unreviewed``,
         ``mean_backlog``, ``max_backlog``, ``mean_delay`` and ``p90_delay``
         (reviewed alerts), ``max_delay`` (all alerts, censored),
         ``frauds_alerted``, ``mean_fraud_delay`` (reviewed frauds),

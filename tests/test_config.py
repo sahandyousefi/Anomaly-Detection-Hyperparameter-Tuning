@@ -138,6 +138,29 @@ def test_capacity_profile_weights_become_a_tuple(raw_config: dict) -> None:
     assert profile == (1,) * 24
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("review_time_cv", 0.0),
+        ("review_time_cv", True),
+        ("review_time_cv", "high"),
+        ("review_time_draws", 0),
+        ("review_time_draws", 1.5),
+        ("review_time_by_type", {}),
+        ("review_time_by_type", [1.0]),
+        ("review_time_by_type", {"WIRE": 1.0}),
+        ("review_time_by_type", {"TRANSFER": -1.0}),
+    ],
+)
+def test_review_time_settings_validated(
+    raw_config: dict, key: str, value: object
+) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"][key] = value
+    with pytest.raises(ConfigError, match=key):
+        config_from_dict(raw)
+
+
 def test_audit_can_be_disabled(raw_config: dict) -> None:
     raw = deepcopy(raw_config)
     raw["evaluation"]["audit_sample_size"] = None

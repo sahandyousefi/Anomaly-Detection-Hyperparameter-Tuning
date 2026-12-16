@@ -85,6 +85,18 @@ PROFILE_ROWS: tuple[str, ...] = (
     "p90_delay",
     "unreviewed",
 )
+REVIEW_TIME_ROWS: tuple[str, ...] = (
+    "mean_backlog",
+    "max_backlog",
+    "max_backlog_lower",
+    "max_backlog_upper",
+    "mean_delay",
+    "mean_delay_lower",
+    "mean_delay_upper",
+    "p90_delay",
+    "mean_fraud_delay",
+    "unreviewed",
+)
 CAPACITY_METRICS: tuple[str, ...] = (
     "alerts_per_step",
     "capped_steps",
@@ -280,7 +292,22 @@ def capacity_section(capacity: dict[str, Any]) -> str:
         section += "\n" + queue_section(capacity["queue"])
     if capacity.get("profiles"):
         section += "\n" + profile_section(capacity["profiles"])
+    if capacity.get("review_times"):
+        section += "\n" + review_time_section(capacity["review_times"])
     return section
+
+
+def review_time_section(rows: list[dict[str, Any]]) -> str:
+    """Review queue under equal, type-dependent, and random review times."""
+    table = pd.DataFrame(rows).set_index("review_time")[list(REVIEW_TIME_ROWS)]
+    intro = (
+        "Review queue with unequal review times and the same expected work. "
+        "`by_type` scales the time by transaction type, and `random` adds a "
+        "log-normal factor per alert and reports means over draws, with the "
+        "central range over draws for the maximum backlog and the mean delay. "
+        "The alerts are the same in every row.\n\n"
+    )
+    return intro + markdown_table(table.astype(float))
 
 
 def profile_section(profiles: list[dict[str, Any]]) -> str:

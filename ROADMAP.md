@@ -58,7 +58,8 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |                              # audit_sampling.py, selective_labels.py,
 |   |                              # events.py, evasion.py, augmentation.py,
 |   |                              # account_ranking.py, capacity_profile.py,
-|   |                              # iterated_response.py, new_accounts.py
+|   |                              # iterated_response.py, new_accounts.py,
+|   |                              # review_times.py
 |   |-- explain/                   # shap_analysis.py, local_explanations.py,
 |   |                              # reason_codes.py, importance_comparison.py,
 |   |                              # stability.py
@@ -167,7 +168,6 @@ Several limitations stated in the methodology remain open. The best response is 
 
 The limitations recorded after Phase 17 point to the next gaps. Mule chains are simulated within one step, whereas laundering through intermediate accounts usually takes several hours, during which the point-in-time features of later hops can see the earlier ones; and several thefts are often routed through one mule, which the account ranking and the window aggregates should exploit. The training-overlap segments show how much test recall comes from accounts seen in training, but no headline metric excludes them. The iterated best response accumulates unweighted copies, so a gain after round 0 cannot be attributed to adaptation rather than to extra positive weight, and its cost on legitimate traffic is not reported per round. Review times are assumed equal in the queue simulation.
 
-- [ ] Heterogeneous review times: review durations drawn per alert from a configurable distribution (fixed, or depending on the transaction type) in the review queue, with backlog and delay compared with equal review times
 - [ ] `docs/methodology.md`, model card, and README sections on the Phase 18 additions, with their assumptions
 
 
@@ -317,3 +317,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-15: Shared mules: route $q$ thefts of the test fold through one receiving account (fan-in), and report event recall and account-level PR-AUC of the receiving-account ranking per $q$
 - [x] 2026-12-15: New-account test metrics: recall, precision, PR-AUC, and event recall on the test rows whose destination does not appear in the training fold, with a paired block bootstrap interval of the recall difference between new and seen destinations, in `metrics.json` and the run report
 - [x] 2026-12-15: Iterated best response controls: optional $1/k$ weighting of the copies and a variant that replaces rather than accumulates the copies of earlier rounds, with the test alert count on the clean log reported per round
+- [x] 2026-12-16: Heterogeneous review times: review durations drawn per alert from a configurable distribution (fixed, or depending on the transaction type) in the review queue, with backlog and delay compared with equal review times

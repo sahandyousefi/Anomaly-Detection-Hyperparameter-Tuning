@@ -7,6 +7,7 @@ import yaml
 
 from fraud_detection import cli
 from fraud_detection.report import (
+    REVIEW_TIME_ROWS,
     build_report,
     drift_section,
     new_accounts_section,
@@ -173,6 +174,17 @@ def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) 
     report = build_report(tmp_path)
     assert "allocation of reviews over the hours of the day" in report
     assert "| alert_matched | 4 | 4 | 0.5 |" in report
+    assert "unequal review times" not in report
+    times = dict.fromkeys(REVIEW_TIME_ROWS, 2.0)
+    bounds = [name for name in times if name.endswith(("_lower", "_upper"))]
+    metrics["capacity"]["review_times"] = [
+        {"review_time": "equal", **times, **dict.fromkeys(bounds)},
+        {"review_time": "random", **times, "mean_backlog": 2.5},
+    ]
+    (tmp_path / "metrics.json").write_text(json.dumps(metrics))
+    report = build_report(tmp_path)
+    assert "unequal review times and the same expected work" in report
+    assert "| random | 2.5 | 2 |" in report
 
 
 def _retraining_outputs(directory: Path) -> Path:

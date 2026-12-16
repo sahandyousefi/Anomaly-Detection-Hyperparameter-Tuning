@@ -66,6 +66,13 @@ evaluation:
   # flat budget when review_capacity is set: alert_matched, a list of 24
   # weights, or null.
   review_capacity_profile: alert_matched
+  # Unequal review times in the queue, also used only when review_capacity is
+  # set: relative mean time per transaction type (for example {TRANSFER: 1.5,
+  # CASH_OUT: 1.0}) and coefficient of variation of a log-normal factor drawn
+  # review_time_draws times. null disables either. The value 1.0 is assumed.
+  review_time_by_type: null
+  review_time_cv: 1.0
+  review_time_draws: 200
   # Unflagged test rows audited at random to estimate recall without the
   # labels of the other unflagged rows; null disables the audit. The size is
   # an assumed audit budget, not a PaySim quantity.

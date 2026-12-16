@@ -123,6 +123,35 @@ def test_invalid_profiles_rejected(profile: np.ndarray) -> None:
         simulate_queue(*_example(), threshold=0.5, capacity=profile)
 
 
+def test_long_reviews_carry_over_to_later_steps() -> None:
+    # Queue order is rows 1, 2, 0, 3 with durations 1.5, 1.5, 0.5, 1
+    durations = np.array([0.5, 1.5, 1.5, 1.0, 9.0])
+    y, scores, _, amount = _example()
+    steps = np.array([0, 0, 0, 2, 5])
+    result = simulate_queue(y, scores, steps, amount, 0.5, 1, durations)
+    assert result.alerts["duration"].tolist() == [1.5, 1.5, 0.5, 1.0]
+    assert result.alerts["review_step"].tolist() == [1.0, 2.0, 3.0, 4.0]
+    assert result.steps["backlog"].tolist() == [3, 2, 2, 1, 0, 0]
+    assert result.steps["backlog_work"].tolist() == [2.5, 1.5, 1.5, 0.5, 0.0, 0.0]
+    assert result.steps["reviewed"].sum() == 4
+
+
+def test_short_reviews_fit_several_in_one_step() -> None:
+    durations = np.full(5, 1 / 3)
+    result = simulate_queue(*_example(), 0.5, 1, durations)
+    assert result.steps["reviewed"].tolist() == [3, 0, 1]
+    assert result.alerts["delay"].eq(0).all()
+
+
+@pytest.mark.parametrize(
+    ("durations", "match"),
+    [(np.zeros(5), "positive"), (np.full(5, np.nan), "positive"), (np.ones(4), "row")],
+)
+def test_invalid_durations_rejected(durations: np.ndarray, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        simulate_queue(*_example(), 0.5, 1, durations)
+
+
 def test_mismatched_inputs_rejected() -> None:
     y, scores, steps, amount = _example()
     with pytest.raises(ValueError, match="equal length"):

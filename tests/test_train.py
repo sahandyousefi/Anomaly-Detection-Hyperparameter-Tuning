@@ -200,6 +200,11 @@ def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
     assert set(profiles) <= {"flat", "alert_matched"}
     assert profiles["flat"]["mean_backlog"] == pytest.approx(queue["mean_backlog"])
     assert {row["daily_budget"] for row in profiles.values()} == {72}
+    # The default config draws random review times without type dependence
+    times = {row["review_time"]: row for row in metrics["capacity"]["review_times"]}
+    assert set(times) == {"equal", "random"}
+    assert times["equal"]["mean_delay"] == pytest.approx(queue["mean_delay"])
+    assert times["equal"]["mean_delay_lower"] is None
 
     raw["evaluation"]["review_capacity_profile"] = [1.0] * 12 + [3.0] * 12
     path.write_text(yaml.safe_dump(raw))

@@ -10,6 +10,8 @@ from typing import Any, Literal, get_args
 
 import yaml
 
+from fraud_detection.data.schema import TRANSACTION_TYPES
+
 ResamplingMethod = Literal["none", "undersample", "smote", "class_weight"]
 ThresholdStrategy = Literal["cost", "target_recall", "amount_cost", "conformal_recall"]
 
@@ -141,6 +143,12 @@ class EvaluationConfig:
     budget: ``"alert_matched"`` follows the validation alerts per hour, and
     24 non-negative weights give an operator profile (see
     :mod:`fraud_detection.evaluation.capacity_profile`).
+    ``review_time_by_type`` (relative mean review time per transaction type)
+    and ``review_time_cv`` (coefficient of variation of a random factor, drawn
+    ``review_time_draws`` times), which also apply only when
+    ``review_capacity`` is set, compare the review queue under unequal review
+    times with the equal-time queue (see
+    :mod:`fraud_detection.evaluation.review_times`).
     ``audit_sample_size``, when set, is the number of unflagged test rows
     audited at random in ``audit_strata`` score strata; training then
     estimates the recall of the threshold from the alerts and the audit alone
@@ -159,6 +167,9 @@ class EvaluationConfig:
     confidence_level: float = 0.95
     review_capacity: int | None = None
     review_capacity_profile: str | tuple[float, ...] | None = None
+    review_time_by_type: Mapping[str, float] | None = None
+    review_time_cv: float | None = None
+    review_time_draws: int = 200
     audit_sample_size: int | None = None
     audit_strata: int = 4
     audit_target_half_width: float | None = None
@@ -185,6 +196,7 @@ class EvaluationConfig:
         ):
             raise ConfigError("review_capacity must be a positive integer or null.")
         self._check_capacity_profile()
+        self._check_review_times()
         if self.audit_sample_size is not None and (
             isinstance(self.audit_sample_size, bool)
             or not isinstance(self.audit_sample_size, int)
@@ -227,6 +239,38 @@ class EvaluationConfig:
                 "not all zero."
             )
         object.__setattr__(self, "review_capacity_profile", weights)
+
+    def _check_review_times(self) -> None:
+        by_type = self.review_time_by_type
+        if by_type is not None:
+            if not isinstance(by_type, Mapping) or not by_type:
+                raise ConfigError("review_time_by_type must be a mapping or null.")
+            unknown = set(by_type) - set(TRANSACTION_TYPES)
+            if unknown:
+                raise ConfigError(
+                    f"Unknown types in review_time_by_type: {sorted(unknown)}."
+                )
+            if not all(_is_positive_number(v) for v in by_type.values()):
+                raise ConfigError("review_time_by_type values must be positive.")
+        if self.review_time_cv is not None and not _is_positive_number(
+            self.review_time_cv
+        ):
+            raise ConfigError("review_time_cv must be positive or null.")
+        if (
+            isinstance(self.review_time_draws, bool)
+            or not isinstance(self.review_time_draws, int)
+            or self.review_time_draws < 1
+        ):
+            raise ConfigError("review_time_draws must be a positive integer.")
+
+
+def _is_positive_number(value: object) -> bool:
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
 
 
 @dataclass(frozen=True)

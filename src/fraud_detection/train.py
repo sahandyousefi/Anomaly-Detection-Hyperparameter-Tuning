@@ -25,7 +25,9 @@ shift of every feature and of the score from validation to test,
 cap and the first-in, first-out review queue of the test alerts in
 ``metrics.json`` (when ``evaluation.review_capacity`` is set, with the flat
 budget compared with an hour-of-day profile when
-``evaluation.review_capacity_profile`` is also set), the
+``evaluation.review_capacity_profile`` is also set, and equal review times
+compared with unequal ones under ``evaluation.review_time_by_type`` and
+``evaluation.review_time_cv``), the
 label-free EM estimate of the test fraud rate next to the observed rate in
 ``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
 test cost of the fixed validation threshold against the Bayes rule adapted to
@@ -110,6 +112,7 @@ from fraud_detection.evaluation.metrics import (
 from fraud_detection.evaluation.new_accounts import new_account_report
 from fraud_detection.evaluation.prior_shift import calibrated_prior_shift
 from fraud_detection.evaluation.review_queue import simulate_queue, summarize_queue
+from fraud_detection.evaluation.review_times import compare_review_times
 from fraud_detection.evaluation.segments import segment_frame, segment_metrics
 from fraud_detection.evaluation.threshold_adaptation import threshold_adaptation
 from fraud_detection.evaluation.thresholds import (
@@ -366,7 +369,36 @@ def _capacity_policy(
         policy["profiles"] = _capacity_profiles(
             split, folds, validation_scores, test_scores, threshold, config
         )
+    if evaluation.review_time_by_type or evaluation.review_time_cv:
+        policy["review_times"] = _review_times(
+            split, folds, test_scores, threshold, config
+        )
     return policy
+
+
+def _review_times(
+    split: TimeSplit,
+    folds: ModelingFolds,
+    test_scores: Any,
+    threshold: float,
+    config: Config,
+) -> list[dict[str, Any]]:
+    evaluation = config.evaluation
+    table = compare_review_times(
+        folds.y_test.to_numpy(),
+        test_scores,
+        split.test[config.data.time_column].to_numpy(),
+        split.test["amount"].to_numpy(),
+        split.test["type"].astype(str).to_numpy(),
+        threshold,
+        evaluation.review_capacity,
+        by_type=evaluation.review_time_by_type,
+        cv=evaluation.review_time_cv or 0.0,
+        n_draws=evaluation.review_time_draws,
+        confidence=evaluation.confidence_level,
+        seed=config.seed,
+    )
+    return table.reset_index().to_dict("records")
 
 
 def _profile_weights(
@@ -629,6 +661,8 @@ def _json_safe(value: Any) -> Any:
         return None
     if isinstance(value, dict):
         return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(v) for v in value]
     return value
 
 
