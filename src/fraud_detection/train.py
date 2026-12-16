@@ -21,7 +21,10 @@ type, amount band, account history, and presence of the accounts in the
 training fold, ``validation_test_drift.csv`` with the
 shift of every feature and of the score from validation to test,
 ``test_intervals.csv`` with block bootstrap intervals of the test metrics (when
-``evaluation.bootstrap_resamples`` is positive), the top-k-per-step alert
+``evaluation.bootstrap_resamples`` is positive), ``threshold_uncertainty.csv``
+with the intervals of the threshold and of the test decision metrics when the
+threshold choice is repeated on resampled validation steps (under the same
+condition), the top-k-per-step alert
 cap and the first-in, first-out review queue of the test alerts in
 ``metrics.json`` (when ``evaluation.review_capacity`` is set, with the flat
 budget compared with an hour-of-day profile when
@@ -115,6 +118,7 @@ from fraud_detection.evaluation.review_queue import simulate_queue, summarize_qu
 from fraud_detection.evaluation.review_times import compare_review_times
 from fraud_detection.evaluation.segments import segment_frame, segment_metrics
 from fraud_detection.evaluation.threshold_adaptation import threshold_adaptation
+from fraud_detection.evaluation.threshold_uncertainty import threshold_uncertainty
 from fraud_detection.evaluation.thresholds import (
     ThresholdChoice,
     apply_threshold,
@@ -167,6 +171,11 @@ class TrainingResult:
     intervals
         Block bootstrap intervals of the test metrics, or ``None`` when
         ``evaluation.bootstrap_resamples`` is zero.
+    threshold_uncertainty
+        Intervals of the threshold and of the test decision metrics by source
+        of variation, the validation choice, the test period, or both (see
+        :mod:`fraud_detection.evaluation.threshold_uncertainty`); ``None``
+        without resampling or when the validation fold lacks a class.
     figures
         Test-fold diagnostics by file stem: ``precision_recall``,
         ``reliability``, and ``cost_curve`` when the test fold has both
@@ -225,6 +234,7 @@ class TrainingResult:
     segments: pd.DataFrame
     drift: pd.DataFrame
     intervals: pd.DataFrame | None = None
+    threshold_uncertainty: pd.DataFrame | None = None
     figures: dict[str, Figure] = field(default_factory=dict)
     capacity: dict[str, Any] | None = None
     test_scores: pd.DataFrame | None = None
@@ -312,6 +322,32 @@ def _score_table(
     )
     table.index.name = "row"
     return table
+
+
+def _threshold_uncertainty(
+    split: TimeSplit,
+    folds: ModelingFolds,
+    validation_scores: Any,
+    test_scores: Any,
+    config: Config,
+) -> pd.DataFrame | None:
+    if folds.y_validation.nunique() < 2:
+        return None
+    evaluation = config.evaluation
+    time_column = config.data.time_column
+    return threshold_uncertainty(
+        folds.y_validation,
+        validation_scores,
+        split.validation[time_column],
+        folds.y_test,
+        test_scores,
+        split.test[time_column],
+        evaluation,
+        validation_amounts=split.validation["amount"],
+        n_resamples=evaluation.bootstrap_resamples,
+        confidence=evaluation.confidence_level,
+        seed=config.seed,
+    )
 
 
 def _capacity_policy(
@@ -531,7 +567,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         evaluation.cost_false_positive,
         evaluation.cost_false_negative,
     )
-    intervals = None
+    intervals = choice_uncertainty = None
     if evaluation.bootstrap_resamples > 0:
         intervals = bootstrap_metrics(
             folds.y_test,
@@ -543,6 +579,9 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
             n_resamples=evaluation.bootstrap_resamples,
             confidence=evaluation.confidence_level,
             seed=config.seed,
+        )
+        choice_uncertainty = _threshold_uncertainty(
+            split, folds, validation_scores, test_scores, config
         )
     capacity = None
     if evaluation.review_capacity is not None:
@@ -590,6 +629,7 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         segments=segments,
         drift=drift,
         intervals=intervals,
+        threshold_uncertainty=choice_uncertainty,
         figures=_test_figures(
             folds.y_test, test_scores, choice.threshold, test, cost_summary
         ),
@@ -752,6 +792,9 @@ def save_artifacts(
     if result.intervals is not None:
         paths["intervals"] = output_dir / "test_intervals.csv"
         result.intervals.to_csv(paths["intervals"], index_label="metric")
+    if result.threshold_uncertainty is not None:
+        paths["threshold_uncertainty"] = output_dir / "threshold_uncertainty.csv"
+        result.threshold_uncertainty.to_csv(paths["threshold_uncertainty"], index=False)
     if result.figures:
         paths["figures"] = output_dir / "figures"
         paths["figures"].mkdir(exist_ok=True)

@@ -27,7 +27,8 @@ bootstrap replicates. Replicates where a metric is undefined (no fraud in the
 resample for PR-AUC and recall, nothing flagged for precision) are dropped and
 their number is reported. The threshold is held fixed at the value chosen on
 validation, so the intervals describe test-period sampling variation only,
-not the variation of the threshold choice.
+not the variation of the threshold choice, which is the subject of
+:mod:`fraud_detection.evaluation.threshold_uncertainty`.
 
 Two models scored on the same fold are compared with a paired bootstrap: the
 same block multiplicities are applied to both, and the replicates of

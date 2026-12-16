@@ -6,7 +6,8 @@ sizes, validation and test metrics at the chosen threshold, the alert-capacity
 policy when configured, the label-free estimate of the test fraud rate, the
 recall estimated from an audit of unflagged test rows when configured,
 detection per fraud event, test metrics on accounts absent from training,
-block bootstrap intervals, test metrics by segment,
+block bootstrap intervals at the fixed threshold and with the threshold choice
+repeated, test metrics by segment,
 validation-to-test drift, and links to the test-fold figures. Tables from
 ``fraud-detection backtest``, ``fraud-detection label-delay``,
 ``fraud-detection retraining``, and the evasion commands (``fraud-detection
@@ -322,6 +323,19 @@ def profile_section(profiles: list[dict[str, Any]]) -> str:
         "unreviewed alerts refer to the review queue.\n\n"
     )
     return intro + markdown_table(table.astype(float))
+
+
+def threshold_uncertainty_section(table: pd.DataFrame) -> str:
+    """Test metrics with the threshold choice repeated on resampled validation."""
+    intro = (
+        "Block bootstrap intervals by source of variation. `validation` repeats "
+        "the threshold choice on resampled validation steps and scores the "
+        "observed test fold, `test` resamples the test steps at the fixed "
+        "threshold, and `both` does the two independently. The model is fixed. "
+        "Replicates that flag nothing are left out of the threshold interval, "
+        "and `n_valid` counts the replicates used.\n\n"
+    )
+    return intro + markdown_table(table)
 
 
 def queue_section(queue: dict[str, Any]) -> str:
@@ -823,6 +837,12 @@ def build_report(
         sections += [
             "## Block bootstrap intervals of the test metrics\n",
             markdown_table(intervals),
+        ]
+    choice = _read_csv(run_dir / "threshold_uncertainty.csv", index_col="quantity")
+    if choice is not None:
+        sections += [
+            "## Uncertainty of the threshold choice\n",
+            threshold_uncertainty_section(choice),
         ]
     segments = _read_csv(run_dir / "test_segments.csv", index_col="dimension")
     if segments is not None:

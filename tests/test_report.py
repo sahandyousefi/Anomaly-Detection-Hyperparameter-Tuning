@@ -55,6 +55,7 @@ def test_report_covers_training_outputs(outputs: Path) -> None:
         "## Folds",
         "## Metrics at the validation threshold",
         "## Block bootstrap intervals of the test metrics",
+        "## Uncertainty of the threshold choice",
         "## Test metrics by segment",
         "## Validation-to-test drift",
         "## Test fraud rate estimated without labels",

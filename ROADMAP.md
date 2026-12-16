@@ -59,7 +59,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |                              # events.py, evasion.py, augmentation.py,
 |   |                              # account_ranking.py, capacity_profile.py,
 |   |                              # iterated_response.py, new_accounts.py,
-|   |                              # review_times.py
+|   |                              # review_times.py, threshold_uncertainty.py
 |   |-- explain/                   # shap_analysis.py, local_explanations.py,
 |   |                              # reason_codes.py, importance_comparison.py,
 |   |                              # stability.py
@@ -173,7 +173,6 @@ The limitations recorded after Phase 17 point to the next gaps. Mule chains are 
 
 The intervals reported so far hold the decision threshold fixed, so they leave out the part of the test variation that comes from choosing the threshold on a short validation period with few frauds. The retraining simulation compares policies by pooled cost without any interval. On the review side, the queue is worked in order of arrival by a single server, although a team can order alerts by expected loss and has several reviewers. The stress tests on mule chains and shared mules are run separately, whereas laundering networks combine them. This phase addresses these points and restructures the evaluation section of the README, which has grown into one paragraph.
 
-- [ ] Threshold uncertainty: block bootstrap of the threshold choice over the validation steps for every threshold strategy, with intervals of test recall, precision, and normalised cost that separate the variation of the threshold, of the test period, and of both, written by the training run
 - [ ] Intervals for the retraining policies: paired block bootstrap over the steps of the horizon for the pooled cost difference of each policy from the static model, conditional on the fitted models
 - [ ] Review order: alerts worked by score or by expected loss (calibrated score times amount) instead of by arrival, under the same budget, compared on the delay of frauds and the fraud amount waiting
 - [ ] Parallel reviewers: $c$ reviewers with a rate of $B / c$ each in the review queue with unequal review times, compared with the single server of rate $B$
@@ -330,3 +329,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-15: Iterated best response controls: optional $1/k$ weighting of the copies and a variant that replaces rather than accumulates the copies of earlier rounds, with the test alert count on the clean log reported per round
 - [x] 2026-12-16: Heterogeneous review times: review durations drawn per alert from a configurable distribution (fixed, or depending on the transaction type) in the review queue, with backlog and delay compared with equal review times
 - [x] 2026-12-16: `docs/methodology.md`, model card, and README sections on the Phase 18 additions, with their assumptions
+- [x] 2026-12-16: Threshold uncertainty: block bootstrap of the threshold choice over the validation steps for every threshold strategy, with intervals of test recall, precision, and normalised cost that separate the variation of the threshold, of the test period, and of both, written by the training run

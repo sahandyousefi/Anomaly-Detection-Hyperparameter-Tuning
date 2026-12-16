@@ -70,6 +70,12 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
     intervals = result.intervals
     assert intervals.loc["pr_auc", "estimate"] == pytest.approx(result.test["pr_auc"])
     assert (intervals["lower"] <= intervals["upper"]).all()
+    # Resampling the test steps alone repeats the fixed-threshold intervals
+    choice = result.threshold_uncertainty
+    fixed = choice[choice["source"] == "test"].set_index("quantity")
+    for metric in ("recall", "precision", "normalized_cost"):
+        assert fixed.loc[metric, "lower"] == intervals.loc[metric, "lower"]
+        assert fixed.loc[metric, "upper"] == intervals.loc[metric, "upper"]
     shift = result.prior_shift
     assert shift["observed_rate"] == pytest.approx(result.test["prevalence"])
     assert 0 < shift["em_prior"] < 1
@@ -157,6 +163,7 @@ def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
     assert list(drift.index) == list(result.drift.index)
     intervals = pd.read_csv(paths["intervals"], index_col="metric")
     assert list(intervals.index) == list(result.intervals.index)
+    assert paths["threshold_uncertainty"].is_file()
     adaptation = pd.read_csv(paths["threshold_adaptation"], index_col="policy")
     pd.testing.assert_frame_equal(adaptation, result.threshold_adaptation)
     figures = sorted(f.name for f in paths["figures"].iterdir())

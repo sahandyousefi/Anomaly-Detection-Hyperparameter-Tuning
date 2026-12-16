@@ -313,6 +313,16 @@ The test period holds a few days of transactions and a limited number of frauds,
 
 The training run writes these intervals for its test fold to `test_intervals.csv`, together with the PSI and KS statistics of every feature and of the score between the validation and test folds (`validation_test_drift.csv`), which show how far the conditions under which the threshold was chosen differ from those under which it is evaluated. It also saves the test precision-recall curve, with the operating point at the validation threshold, and the test reliability diagram under `figures/`; `fraud-detection report` collects these files into one Markdown document. The threshold is held at the value chosen on validation, so the intervals reflect test-period sampling only. They do not include the variation of the threshold choice or of model fitting, and they assume that dependence between steps is weak compared with dependence within a step.
 
+**Uncertainty of the threshold choice.** The threshold is an estimate from a validation period with few frauds. The training run repeats the choice on resamples of the validation steps (`fraud_detection.evaluation.threshold_uncertainty`): the configured strategy is applied to the validation fold with weights $m_b$, which gives a threshold $t^\ast_r$ per replicate, and each test metric $\theta(t, m)$, with $m$ the multiplicities of the test steps, is computed under three sources of variation,
+
+$$
+\theta(t^\ast_r, \mathbf{1}) \ \text{(validation)}, \qquad
+\theta(t^\ast, m_r) \ \text{(test)}, \qquad
+\theta(t^\ast_r, m_r) \ \text{(both)}.
+$$
+
+The two folds are resampled independently because they cover disjoint periods, and the second case repeats the fixed-threshold intervals above. The intervals are written to `threshold_uncertainty.csv` and the run report. A `both` interval much wider than the `test` interval means that the validation period is too short to fix the operating point, so a difference in decision metrics between two runs may come from their thresholds alone. Replicates whose validation resample has no fraud are dropped and counted. The `cost` and `amount_cost` thresholds minimise a step function, the setting in which estimators converge at a slower rate than $n^{-1/2}$ (Kim and Pollard, 1990) and the standard bootstrap is in general not consistent (Abrevaya and Huang, 2005). For these strategies the intervals describe how far the choice moves between resamples and carry no coverage guarantee. The model is held fixed, including its number of boosting rounds, which was also chosen on the validation fold.
+
 ### Model comparison
 
 All candidates are fitted on the same folds with the same protocol and sorted by validation PR-AUC. Test columns are reported for information and are not used to select a model.
@@ -531,6 +541,8 @@ Results to be filled from a full PaySim run. Numbers produced with `--synthetic-
 
 ## References
 
+Abrevaya, J., and Huang, J. (2005). On the bootstrap of the maximum score estimator. *Econometrica*, 73(4), 1175-1204.
+
 Akiba, T., Sano, S., Yanase, T., Ohta, T., and Koyama, M. (2019). Optuna: A next-generation hyperparameter optimization framework. *Proceedings of the 25th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 2623-2631.
 
 Angelopoulos, A. N., and Bates, S. (2023). Conformal prediction: A gentle introduction. *Foundations and Trends in Machine Learning*, 16(4), 494-591.
@@ -580,6 +592,8 @@ Hinkley, D. V. (1971). Inference about the change-point from cumulative sum test
 Horvitz, D. G., and Thompson, D. J. (1952). A generalization of sampling without replacement from a finite universe. *Journal of the American Statistical Association*, 47(260), 663-685.
 
 Ke, G., Meng, Q., Finley, T., Wang, T., Chen, W., Ma, W., Ye, Q., and Liu, T.-Y. (2017). LightGBM: A highly efficient gradient boosting decision tree. *Advances in Neural Information Processing Systems 30*.
+
+Kim, J., and Pollard, D. (1990). Cube root asymptotics. *The Annals of Statistics*, 18(1), 191-219.
 
 Kingma, D. P., and Welling, M. (2014). Auto-encoding variational Bayes. *International Conference on Learning Representations*.
 
