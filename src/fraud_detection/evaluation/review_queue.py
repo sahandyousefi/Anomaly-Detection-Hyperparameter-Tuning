@@ -1,4 +1,4 @@
-r"""First-in, first-out review queue with capacity carried over between steps.
+r"""Review queue with capacity carried over between steps.
 
 The capacity policy of :mod:`fraud_detection.evaluation.capacity` drops the
 alerts of a step beyond :math:`k`. A review team instead keeps them and works
@@ -45,10 +45,21 @@ the work of every alert up to and including :math:`i` in queue order. A review
 can therefore start in one step and end in a later one, and the team is
 treated as one server of rate :math:`B_\tau`. Durations of 1 give the
 equal-time queue.
+
+The queue is worked first in, first out by default. With a priority
+:math:`v_i` per alert, the next review is the waiting alert of highest
+priority, with ties in order of arrival, and a review in progress is not
+interrupted. Time is measured by the clock
+:math:`C_\tau = \sum_{\tau' \le \tau} B_{\tau'}`, the work the team can do up to
+step :math:`\tau`: alert :math:`i` is released at :math:`C_{a_i - 1}`, a review
+started at :math:`u` ends at :math:`u + w_i`, and its review step is the first
+:math:`\tau` with :math:`C_\tau \ge u + w_i`. Steps without capacity therefore
+take no time on the clock.
 """
 
 from __future__ import annotations
 
+import heapq
 from dataclasses import dataclass
 
 import numpy as np
@@ -70,7 +81,7 @@ class QueueResult:
         queue), and ``exposed_fraud_amount``, the last three at the end of
         the step.
     alerts
-        One row per alert in queue order, with columns ``row``, ``step``,
+        One row per alert in order of arrival, with columns ``row``, ``step``,
         ``score``, ``fraud``, ``amount``, ``duration``, ``review_step`` (NaN
         if unreviewed), and ``delay`` (censored at the last step if
         unreviewed).
@@ -114,6 +125,15 @@ def _validate_durations(durations: ArrayLike | None, n_rows: int) -> np.ndarray:
     return w
 
 
+def _validate_priority(priority: ArrayLike, n_rows: int) -> np.ndarray:
+    v = np.asarray(priority, dtype=float)
+    if v.shape != (n_rows,):
+        raise ValueError("priority must have one value per row.")
+    if np.isnan(v).any():
+        raise ValueError("priority must not contain NaN.")
+    return v
+
+
 def step_capacity(horizon: np.ndarray, capacity: int | ArrayLike) -> np.ndarray:
     """Reviews available in each step of a horizon.
 
@@ -155,6 +175,7 @@ def simulate_queue(
     threshold: float,
     capacity: int | ArrayLike,
     durations: ArrayLike | None = None,
+    priority: ArrayLike | None = None,
 ) -> QueueResult:
     """Review the alerts at or above ``threshold`` with ``capacity`` per step.
 
@@ -176,6 +197,9 @@ def simulate_queue(
     durations
         Review duration of each row in standard reviews; only those of the
         alerts are used. Every review has duration 1 when ``None``.
+    priority
+        Priority of each row, higher values being reviewed first among the
+        waiting alerts. The queue is first in, first out when ``None``.
 
     Returns
     -------
@@ -191,15 +215,14 @@ def simulate_queue(
     arrival = t[order]
     horizon = np.arange(first, last + 1)
     available = step_capacity(horizon, capacity)
-    arrivals = np.bincount(arrival - first, minlength=len(horizon))
-    queued_end = np.cumsum(arrivals)
     duration = w[order]
-    work_through = np.cumsum(duration)
-    arrived_work = np.r_[0.0, work_through][queued_end]
-    done_work = _work_done(arrived_work, available)
-    done_index = _completion_index(work_through, done_work, arrival - first)
-    reviewed = np.bincount(done_index, minlength=len(horizon) + 1)[: len(horizon)]
-    reviewed_end = np.cumsum(reviewed)
+    if priority is None:
+        done_index, backlog_work = _serve_in_order(arrival - first, duration, available)
+    else:
+        v = _validate_priority(priority, len(s))[order]
+        done_index, backlog_work = _serve_by_priority(
+            arrival - first, duration, v, available
+        )
     # Index len(horizon) marks alerts still waiting after the last step
     review_step = np.r_[horizon.astype(float), np.nan][done_index]
     delay = np.where(np.isnan(review_step), last, review_step) - arrival
@@ -216,20 +239,89 @@ def simulate_queue(
             "delay": delay.astype(float),
         }
     )
+    arrivals = np.bincount(arrival - first, minlength=len(horizon))
+    reviewed = np.bincount(done_index, minlength=len(horizon) + 1)[:-1]
     step_frame = pd.DataFrame(
         {
             "capacity": available,
             "arrivals": arrivals,
             "reviewed": reviewed,
-            "backlog": queued_end - reviewed_end,
-            "backlog_work": arrived_work - done_work,
+            "backlog": np.cumsum(arrivals) - np.cumsum(reviewed),
+            "backlog_work": backlog_work,
             "exposed_fraud_amount": _exposed_amount(
-                alerts, horizon, queued_end, reviewed_end
+                arrival[fraud] - first,
+                done_index[fraud],
+                a[order][fraud],
+                len(horizon),
             ),
         },
         index=pd.Index(horizon, name="step"),
     )
     return QueueResult(step_frame, alerts, float(available.mean()))
+
+
+def _serve_in_order(
+    arrival_index: np.ndarray, duration: np.ndarray, available: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    queued_end = np.cumsum(np.bincount(arrival_index, minlength=len(available)))
+    work_through = np.cumsum(duration)
+    arrived_work = np.r_[0.0, work_through][queued_end]
+    done_work = _work_done(arrived_work, available)
+    done_index = _completion_index(work_through, done_work, arrival_index)
+    return done_index, arrived_work - done_work
+
+
+def _serve_by_priority(
+    arrival_index: np.ndarray,
+    duration: np.ndarray,
+    priority: np.ndarray,
+    available: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    clock = np.cumsum(available).astype(float)
+    release = np.r_[0.0, clock][arrival_index]
+    start = _start_times(release, duration, priority)
+    end = start + duration
+    index = np.searchsorted(clock, end - _tolerance(end), side="left")
+    done_index = np.maximum(index, arrival_index)
+    arrived_work = np.cumsum(
+        np.bincount(arrival_index, weights=duration, minlength=len(available))
+    )
+    done_work = _elapsed(clock, start) - _elapsed(clock, end)
+    # Work on reviews that end on a step boundary cancels only up to rounding
+    return done_index, np.maximum(arrived_work - done_work, 0.0)
+
+
+def _start_times(
+    release: np.ndarray, duration: np.ndarray, priority: np.ndarray
+) -> np.ndarray:
+    """Clock time at which each review starts, for alerts sorted by release."""
+    start = np.empty(len(release))
+    tolerance = _tolerance(release)
+    waiting: list[tuple[float, int]] = []
+    free_at = 0.0
+    entered = 0
+    for _ in range(len(release)):
+        if not waiting:
+            free_at = max(free_at, release[entered])
+        while entered < len(release) and release[entered] <= free_at + tolerance:
+            heapq.heappush(waiting, (-priority[entered], entered))
+            entered += 1
+        _, i = heapq.heappop(waiting)
+        start[i] = free_at
+        free_at += duration[i]
+    return start
+
+
+def _elapsed(clock: np.ndarray, times: np.ndarray) -> np.ndarray:
+    """Sum of ``clock - time`` over the times already passed, per clock value."""
+    ordered = np.sort(times)
+    passed = np.searchsorted(ordered, clock, side="right")
+    return passed * clock - np.r_[0.0, np.cumsum(ordered)][passed]
+
+
+def _tolerance(values: np.ndarray) -> float:
+    # Cumulative sums of fractional durations carry rounding error
+    return 1e-9 * max(1.0, float(values.max(initial=0.0)))
 
 
 def _work_done(arrived_work: np.ndarray, available: np.ndarray) -> np.ndarray:
@@ -244,24 +336,26 @@ def _work_done(arrived_work: np.ndarray, available: np.ndarray) -> np.ndarray:
 def _completion_index(
     work_through: np.ndarray, done_work: np.ndarray, arrival_index: np.ndarray
 ) -> np.ndarray:
-    if not len(work_through):
-        return np.empty(0, dtype=np.int64)
-    # Cumulative sums of fractional durations carry rounding error
-    tolerance = 1e-9 * max(1.0, work_through[-1])
-    index = np.searchsorted(done_work, work_through - tolerance, side="left")
+    index = np.searchsorted(
+        done_work, work_through - _tolerance(work_through), side="left"
+    )
     return np.maximum(index, arrival_index)
 
 
 def _exposed_amount(
-    alerts: pd.DataFrame,
-    horizon: np.ndarray,
-    queued_end: np.ndarray,
-    reviewed_end: np.ndarray,
+    arrival_index: np.ndarray,
+    done_index: np.ndarray,
+    amount: np.ndarray,
+    n_steps: int,
 ) -> np.ndarray:
-    # Queue positions [reviewed_end, queued_end) are waiting at the end of a step
-    fraud_amount = np.where(alerts["fraud"], alerts["amount"], 0.0)
-    prefix = np.r_[0.0, np.cumsum(fraud_amount)]
-    return prefix[queued_end] - prefix[reviewed_end]
+    def running(index: np.ndarray, weights: np.ndarray | None) -> np.ndarray:
+        counts = np.bincount(index, weights=weights, minlength=n_steps + 1)
+        return np.cumsum(counts)[:n_steps]
+
+    waiting = running(arrival_index, None) - running(done_index, None)
+    exposed = running(arrival_index, amount) - running(done_index, amount)
+    # Rounding can leave a small amount when no fraud is waiting
+    return np.where(waiting > 0, exposed, 0.0)
 
 
 def summarize_queue(result: QueueResult) -> dict[str, float]:

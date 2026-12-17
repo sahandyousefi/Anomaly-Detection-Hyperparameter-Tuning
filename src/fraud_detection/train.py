@@ -26,11 +26,11 @@ with the intervals of the threshold and of the test decision metrics when the
 threshold choice is repeated on resampled validation steps (under the same
 condition), the top-k-per-step alert
 cap and the first-in, first-out review queue of the test alerts in
-``metrics.json`` (when ``evaluation.review_capacity`` is set, with the flat
-budget compared with an hour-of-day profile when
-``evaluation.review_capacity_profile`` is also set, and equal review times
-compared with unequal ones under ``evaluation.review_time_by_type`` and
-``evaluation.review_time_cv``), the
+``metrics.json`` (when ``evaluation.review_capacity`` is set, with the queue
+worked by arrival, by score, and by expected loss, the flat budget compared
+with an hour-of-day profile when ``evaluation.review_capacity_profile`` is also
+set, and equal review times compared with unequal ones under
+``evaluation.review_time_by_type`` and ``evaluation.review_time_cv``), the
 label-free EM estimate of the test fraud rate next to the observed rate in
 ``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
 test cost of the fixed validation threshold against the Bayes rule adapted to
@@ -94,6 +94,7 @@ from fraud_detection.evaluation.account_ranking import (
 from fraud_detection.evaluation.audit_sampling import audit_report
 from fraud_detection.evaluation.calibration import (
     calibration_report,
+    fit_calibrator,
     plot_reliability,
 )
 from fraud_detection.evaluation.capacity import evaluate_capacity, select_capacity
@@ -114,6 +115,7 @@ from fraud_detection.evaluation.metrics import (
 )
 from fraud_detection.evaluation.new_accounts import new_account_report
 from fraud_detection.evaluation.prior_shift import calibrated_prior_shift
+from fraud_detection.evaluation.review_order import compare_review_orders
 from fraud_detection.evaluation.review_queue import simulate_queue, summarize_queue
 from fraud_detection.evaluation.review_times import compare_review_times
 from fraud_detection.evaluation.segments import segment_frame, segment_metrics
@@ -400,6 +402,9 @@ def _capacity_policy(
                 evaluation.review_capacity,
             )
         ),
+        "review_orders": _review_orders(
+            split, folds, validation_scores, test_scores, threshold, config
+        ),
     }
     if evaluation.review_capacity_profile is not None:
         policy["profiles"] = _capacity_profiles(
@@ -410,6 +415,30 @@ def _capacity_policy(
             split, folds, test_scores, threshold, config
         )
     return policy
+
+
+def _review_orders(
+    split: TimeSplit,
+    folds: ModelingFolds,
+    validation_scores: Any,
+    test_scores: Any,
+    threshold: float,
+    config: Config,
+) -> list[dict[str, Any]]:
+    probability = None
+    if folds.y_validation.nunique() == 2:
+        calibrator = fit_calibrator(folds.y_validation, validation_scores)
+        probability = calibrator.transform(test_scores)
+    table = compare_review_orders(
+        folds.y_test.to_numpy(),
+        test_scores,
+        split.test[config.data.time_column].to_numpy(),
+        split.test["amount"].to_numpy(),
+        threshold,
+        config.evaluation.review_capacity,
+        probability,
+    )
+    return table.reset_index().to_dict("records")
 
 
 def _review_times(

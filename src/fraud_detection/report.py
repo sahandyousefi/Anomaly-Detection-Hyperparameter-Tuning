@@ -86,6 +86,16 @@ PROFILE_ROWS: tuple[str, ...] = (
     "p90_delay",
     "unreviewed",
 )
+REVIEW_ORDER_ROWS: tuple[str, ...] = (
+    "mean_fraud_delay",
+    "unreviewed_frauds",
+    "unreviewed_fraud_amount",
+    "max_exposed_fraud_amount",
+    "fraud_amount_steps",
+    "exposure_vs_arrival",
+    "mean_delay",
+    "max_delay",
+)
 REVIEW_TIME_ROWS: tuple[str, ...] = (
     "mean_backlog",
     "max_backlog",
@@ -291,11 +301,27 @@ def capacity_section(capacity: dict[str, Any]) -> str:
     section = intro + markdown_table(table)
     if "queue" in capacity:
         section += "\n" + queue_section(capacity["queue"])
+    if capacity.get("review_orders"):
+        section += "\n" + review_order_section(capacity["review_orders"])
     if capacity.get("profiles"):
         section += "\n" + profile_section(capacity["profiles"])
     if capacity.get("review_times"):
         section += "\n" + review_time_section(capacity["review_times"])
     return section
+
+
+def review_order_section(rows: list[dict[str, Any]]) -> str:
+    """Review queue worked by arrival, by score, and by expected loss."""
+    table = pd.DataFrame(rows).set_index("order")[list(REVIEW_ORDER_ROWS)]
+    intro = (
+        "Review queue under different orders of the waiting alerts, with the same "
+        "alerts and budget. `expected_loss` ranks by the calibrated probability of "
+        "fraud times the amount. `mean_fraud_delay` covers every alerted fraud, "
+        "with unreviewed ones censored at the last step, and "
+        "`exposure_vs_arrival` is the fraud amount times delay relative to the "
+        "first-in, first-out order.\n\n"
+    )
+    return intro + markdown_table(table.astype(float))
 
 
 def review_time_section(rows: list[dict[str, Any]]) -> str:
