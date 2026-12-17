@@ -161,6 +161,20 @@ def test_review_time_settings_validated(
         config_from_dict(raw)
 
 
+@pytest.mark.parametrize("sizes", [[], [0], [2, 1.5], [True], 3])
+def test_review_team_sizes_validated(raw_config: dict, sizes: object) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"]["review_team_sizes"] = sizes
+    with pytest.raises(ConfigError, match="review_team_sizes"):
+        config_from_dict(raw)
+
+
+def test_review_team_sizes_become_a_tuple(raw_config: dict) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"]["review_team_sizes"] = [2, 3]
+    assert config_from_dict(raw).evaluation.review_team_sizes == (2, 3)
+
+
 def test_audit_can_be_disabled(raw_config: dict) -> None:
     raw = deepcopy(raw_config)
     raw["evaluation"]["audit_sample_size"] = None

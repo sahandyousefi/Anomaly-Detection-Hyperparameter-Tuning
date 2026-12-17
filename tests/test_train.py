@@ -215,6 +215,10 @@ def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
     assert set(times) == {"equal", "random"}
     assert times["equal"]["mean_delay"] == pytest.approx(queue["mean_delay"])
     assert times["equal"]["mean_delay_lower"] is None
+    teams = {row["reviewers"]: row for row in metrics["capacity"]["team_sizes"]}
+    assert set(teams) == {1, 2, 4}
+    assert teams[1]["delay_vs_single"] == 0
+    assert teams[1]["mean_delay"] == pytest.approx(times["random"]["mean_delay"])
 
     raw["evaluation"]["review_capacity_profile"] = [1.0] * 12 + [3.0] * 12
     path.write_text(yaml.safe_dump(raw))

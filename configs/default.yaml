@@ -73,6 +73,10 @@ evaluation:
   review_time_by_type: null
   review_time_cv: 1.0
   review_time_draws: 200
+  # Numbers of reviewers who share review_capacity equally, compared with one
+  # server of the full rate under the review times above; null disables the
+  # comparison. The sizes are assumed.
+  review_team_sizes: [2, 4]
   # Unflagged test rows audited at random to estimate recall without the
   # labels of the other unflagged rows; null disables the audit. The size is
   # an assumed audit budget, not a PaySim quantity.

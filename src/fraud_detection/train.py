@@ -29,8 +29,9 @@ cap and the first-in, first-out review queue of the test alerts in
 ``metrics.json`` (when ``evaluation.review_capacity`` is set, with the queue
 worked by arrival, by score, and by expected loss, the flat budget compared
 with an hour-of-day profile when ``evaluation.review_capacity_profile`` is also
-set, and equal review times compared with unequal ones under
-``evaluation.review_time_by_type`` and ``evaluation.review_time_cv``), the
+set, equal review times compared with unequal ones under
+``evaluation.review_time_by_type`` and ``evaluation.review_time_cv``, and a
+single server compared with the teams of ``evaluation.review_team_sizes``), the
 label-free EM estimate of the test fraud rate next to the observed rate in
 ``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
 test cost of the fixed validation threshold against the Bayes rule adapted to
@@ -117,6 +118,7 @@ from fraud_detection.evaluation.new_accounts import new_account_report
 from fraud_detection.evaluation.prior_shift import calibrated_prior_shift
 from fraud_detection.evaluation.review_order import compare_review_orders
 from fraud_detection.evaluation.review_queue import simulate_queue, summarize_queue
+from fraud_detection.evaluation.review_team import compare_team_sizes
 from fraud_detection.evaluation.review_times import compare_review_times
 from fraud_detection.evaluation.segments import segment_frame, segment_metrics
 from fraud_detection.evaluation.threshold_adaptation import threshold_adaptation
@@ -414,6 +416,8 @@ def _capacity_policy(
         policy["review_times"] = _review_times(
             split, folds, test_scores, threshold, config
         )
+    if evaluation.review_team_sizes:
+        policy["team_sizes"] = _team_sizes(split, folds, test_scores, threshold, config)
     return policy
 
 
@@ -457,6 +461,32 @@ def _review_times(
         split.test["type"].astype(str).to_numpy(),
         threshold,
         evaluation.review_capacity,
+        by_type=evaluation.review_time_by_type,
+        cv=evaluation.review_time_cv or 0.0,
+        n_draws=evaluation.review_time_draws,
+        confidence=evaluation.confidence_level,
+        seed=config.seed,
+    )
+    return table.reset_index().to_dict("records")
+
+
+def _team_sizes(
+    split: TimeSplit,
+    folds: ModelingFolds,
+    test_scores: Any,
+    threshold: float,
+    config: Config,
+) -> list[dict[str, Any]]:
+    evaluation = config.evaluation
+    table = compare_team_sizes(
+        folds.y_test.to_numpy(),
+        test_scores,
+        split.test[config.data.time_column].to_numpy(),
+        split.test["amount"].to_numpy(),
+        split.test["type"].astype(str).to_numpy(),
+        threshold,
+        evaluation.review_capacity,
+        evaluation.review_team_sizes,
         by_type=evaluation.review_time_by_type,
         cv=evaluation.review_time_cv or 0.0,
         n_draws=evaluation.review_time_draws,

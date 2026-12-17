@@ -55,6 +55,11 @@ step :math:`\tau`: alert :math:`i` is released at :math:`C_{a_i - 1}`, a review
 started at :math:`u` ends at :math:`u + w_i`, and its review step is the first
 :math:`\tau` with :math:`C_\tau \ge u + w_i`. Steps without capacity therefore
 take no time on the clock.
+
+With :math:`c` reviewers, each does :math:`B_\tau / c` of the work of a step, so
+the team rate is unchanged and one review takes :math:`c \, w_i` on the clock.
+The next alert goes to the first reviewer who is free, and an alert is never
+split between reviewers.
 """
 
 from __future__ import annotations
@@ -176,6 +181,7 @@ def simulate_queue(
     capacity: int | ArrayLike,
     durations: ArrayLike | None = None,
     priority: ArrayLike | None = None,
+    reviewers: int = 1,
 ) -> QueueResult:
     """Review the alerts at or above ``threshold`` with ``capacity`` per step.
 
@@ -200,6 +206,8 @@ def simulate_queue(
     priority
         Priority of each row, higher values being reviewed first among the
         waiting alerts. The queue is first in, first out when ``None``.
+    reviewers
+        Number of reviewers who share the capacity of each step equally.
 
     Returns
     -------
@@ -216,12 +224,18 @@ def simulate_queue(
     horizon = np.arange(first, last + 1)
     available = step_capacity(horizon, capacity)
     duration = w[order]
-    if priority is None:
+    if isinstance(reviewers, bool) or int(reviewers) != reviewers or reviewers < 1:
+        raise ValueError("reviewers must be a positive integer.")
+    if priority is None and reviewers == 1:
         done_index, backlog_work = _serve_in_order(arrival - first, duration, available)
     else:
-        v = _validate_priority(priority, len(s))[order]
+        v = (
+            -np.arange(len(order), dtype=float)
+            if priority is None
+            else _validate_priority(priority, len(s))[order]
+        )
         done_index, backlog_work = _serve_by_priority(
-            arrival - first, duration, v, available
+            arrival - first, duration, v, available, int(reviewers)
         )
     # Index len(horizon) marks alerts still waiting after the last step
     review_step = np.r_[horizon.astype(float), np.nan][done_index]
@@ -276,39 +290,44 @@ def _serve_by_priority(
     duration: np.ndarray,
     priority: np.ndarray,
     available: np.ndarray,
+    reviewers: int,
 ) -> tuple[np.ndarray, np.ndarray]:
     clock = np.cumsum(available).astype(float)
     release = np.r_[0.0, clock][arrival_index]
-    start = _start_times(release, duration, priority)
-    end = start + duration
+    occupied = reviewers * duration
+    start = _start_times(release, occupied, priority, reviewers)
+    end = start + occupied
     index = np.searchsorted(clock, end - _tolerance(end), side="left")
     done_index = np.maximum(index, arrival_index)
     arrived_work = np.cumsum(
         np.bincount(arrival_index, weights=duration, minlength=len(available))
     )
-    done_work = _elapsed(clock, start) - _elapsed(clock, end)
+    done_work = (_elapsed(clock, start) - _elapsed(clock, end)) / reviewers
     # Work on reviews that end on a step boundary cancels only up to rounding
     return done_index, np.maximum(arrived_work - done_work, 0.0)
 
 
 def _start_times(
-    release: np.ndarray, duration: np.ndarray, priority: np.ndarray
+    release: np.ndarray, occupied: np.ndarray, priority: np.ndarray, reviewers: int
 ) -> np.ndarray:
     """Clock time at which each review starts, for alerts sorted by release."""
     start = np.empty(len(release))
     tolerance = _tolerance(release)
     waiting: list[tuple[float, int]] = []
-    free_at = 0.0
+    free = [0.0] * reviewers
+    now = 0.0
     entered = 0
     for _ in range(len(release)):
+        # A reviewer who was idle cannot start before the waiting alerts arrived
+        now = max(now, free[0])
         if not waiting:
-            free_at = max(free_at, release[entered])
-        while entered < len(release) and release[entered] <= free_at + tolerance:
+            now = max(now, release[entered])
+        while entered < len(release) and release[entered] <= now + tolerance:
             heapq.heappush(waiting, (-priority[entered], entered))
             entered += 1
         _, i = heapq.heappop(waiting)
-        start[i] = free_at
-        free_at += duration[i]
+        start[i] = now
+        heapq.heapreplace(free, now + occupied[i])
     return start
 
 

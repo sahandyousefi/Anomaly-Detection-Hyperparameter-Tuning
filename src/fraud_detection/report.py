@@ -108,6 +108,17 @@ REVIEW_TIME_ROWS: tuple[str, ...] = (
     "mean_fraud_delay",
     "unreviewed",
 )
+TEAM_ROWS: tuple[str, ...] = (
+    "mean_backlog",
+    "max_backlog",
+    "mean_delay",
+    "p90_delay",
+    "mean_fraud_delay",
+    "unreviewed",
+    "delay_vs_single",
+    "delay_vs_single_lower",
+    "delay_vs_single_upper",
+)
 CAPACITY_METRICS: tuple[str, ...] = (
     "alerts_per_step",
     "capped_steps",
@@ -307,6 +318,8 @@ def capacity_section(capacity: dict[str, Any]) -> str:
         section += "\n" + profile_section(capacity["profiles"])
     if capacity.get("review_times"):
         section += "\n" + review_time_section(capacity["review_times"])
+    if capacity.get("team_sizes"):
+        section += "\n" + team_size_section(capacity["team_sizes"])
     return section
 
 
@@ -333,6 +346,19 @@ def review_time_section(rows: list[dict[str, Any]]) -> str:
         "log-normal factor per alert and reports means over draws, with the "
         "central range over draws for the maximum backlog and the mean delay. "
         "The alerts are the same in every row.\n\n"
+    )
+    return intro + markdown_table(table.astype(float))
+
+
+def team_size_section(rows: list[dict[str, Any]]) -> str:
+    """Review queue of a single server and of teams of the same total rate."""
+    table = pd.DataFrame(rows).set_index("reviewers")[list(TEAM_ROWS)]
+    intro = (
+        "Review queue by number of reviewers, who share the budget equally. The "
+        "total review rate and the review times are the same in every row. "
+        "`delay_vs_single` is the difference in mean delay from the single "
+        "server over all alerts, with unreviewed ones censored at the last step, "
+        "and its central range over draws of the review times.\n\n"
     )
     return intro + markdown_table(table.astype(float))
 

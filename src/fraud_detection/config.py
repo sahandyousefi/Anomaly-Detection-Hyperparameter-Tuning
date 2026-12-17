@@ -149,6 +149,10 @@ class EvaluationConfig:
     ``review_capacity`` is set, compare the review queue under unequal review
     times with the equal-time queue (see
     :mod:`fraud_detection.evaluation.review_times`).
+    ``review_team_sizes``, which also applies only when ``review_capacity`` is
+    set, lists numbers of reviewers who share the budget equally, compared
+    with a single server of the same rate under those review times (see
+    :mod:`fraud_detection.evaluation.review_team`).
     ``audit_sample_size``, when set, is the number of unflagged test rows
     audited at random in ``audit_strata`` score strata; training then
     estimates the recall of the threshold from the alerts and the audit alone
@@ -170,6 +174,7 @@ class EvaluationConfig:
     review_time_by_type: Mapping[str, float] | None = None
     review_time_cv: float | None = None
     review_time_draws: int = 200
+    review_team_sizes: tuple[int, ...] | None = None
     audit_sample_size: int | None = None
     audit_strata: int = 4
     audit_target_half_width: float | None = None
@@ -197,6 +202,7 @@ class EvaluationConfig:
             raise ConfigError("review_capacity must be a positive integer or null.")
         self._check_capacity_profile()
         self._check_review_times()
+        self._check_team_sizes()
         if self.audit_sample_size is not None and (
             isinstance(self.audit_sample_size, bool)
             or not isinstance(self.audit_sample_size, int)
@@ -262,6 +268,22 @@ class EvaluationConfig:
             or self.review_time_draws < 1
         ):
             raise ConfigError("review_time_draws must be a positive integer.")
+
+    def _check_team_sizes(self) -> None:
+        sizes = self.review_team_sizes
+        if sizes is None:
+            return
+        if (
+            not isinstance(sizes, list | tuple)
+            or not sizes
+            or not all(
+                isinstance(n, int) and not isinstance(n, bool) and n >= 1 for n in sizes
+            )
+        ):
+            raise ConfigError(
+                "review_team_sizes must be a list of positive integers or null."
+            )
+        object.__setattr__(self, "review_team_sizes", tuple(sizes))
 
 
 def _is_positive_number(value: object) -> bool:

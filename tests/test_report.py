@@ -9,6 +9,7 @@ from fraud_detection import cli
 from fraud_detection.report import (
     REVIEW_ORDER_ROWS,
     REVIEW_TIME_ROWS,
+    TEAM_ROWS,
     build_report,
     drift_section,
     new_accounts_section,
@@ -197,6 +198,16 @@ def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) 
     report = build_report(tmp_path)
     assert "unequal review times and the same expected work" in report
     assert "| random | 2.5 | 2 |" in report
+    assert "number of reviewers" not in report
+    team = dict.fromkeys(TEAM_ROWS, 1.0)
+    metrics["capacity"]["team_sizes"] = [
+        {"reviewers": 1, **team, "delay_vs_single": 0.0},
+        {"reviewers": 4, **team, "delay_vs_single": -0.5},
+    ]
+    (tmp_path / "metrics.json").write_text(json.dumps(metrics))
+    report = build_report(tmp_path)
+    assert "number of reviewers, who share the budget equally" in report
+    assert "| 4 | 1 | 1 | 1 | 1 | 1 | 1 | -0.5 |" in report
 
 
 def _retraining_outputs(directory: Path) -> Path:
