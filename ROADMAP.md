@@ -143,7 +143,6 @@ Phase 11 measures each operational factor on its own: the change detector runs o
 All earlier experiments assume that every transaction eventually receives a label. In operation, labels come mostly from reviewed alerts, so frauds that the model misses are rarely observed, recall cannot be measured from reviewed cases alone, and a model retrained on reviewed cases learns from a sample selected by its predecessor. Fraudsters also adapt to the features that flag them. This phase adds design-based estimation from a random audit of unflagged traffic, a simulation of the selective-labels feedback loop, and stress tests against two simple evasion strategies.
 
 
-
 ## Phase 14: Event-level evaluation and evasion-robust features
 
 The evasion stress tests count a fraud event as detected when any of its rows is flagged, while every other result in the project is computed per row. A review team works events, not rows: a transfer and its cash-out are one theft, and a second alert on the same event adds review cost without adding recovery. The stress tests also show which evasions the point-in-time features cannot see by construction, such as parts of a transfer spread over consecutive steps. This phase reports results per event, adds features and training procedures aimed at the evasions found, and moves from transaction scores to a ranking of receiving accounts.
@@ -164,7 +163,6 @@ Every stress test so far applies one edit to all fraud events and reports the sh
 Several limitations stated in the methodology remain open. The best response is computed against a fixed model, and no experiment lets the adversary respond to the augmented model. Event pairing and the evasion edits assume that every theft passes through one receiving account, whereas real mule networks chain several accounts. The audit estimate is reported for a given sample size, with no rule for choosing that size, and review capacity is constant across the hours of the day. The test metrics also do not separate accounts the model saw in training from new ones, which matters because the same mule account can appear on both sides of a fold boundary.
 
 
-
 ## Phase 18: Mule networks over time, separation of seen accounts, and adversarial training controls
 
 The limitations recorded after Phase 17 point to the next gaps. Mule chains are simulated within one step, whereas laundering through intermediate accounts usually takes several hours, during which the point-in-time features of later hops can see the earlier ones; and several thefts are often routed through one mule, which the account ranking and the window aggregates should exploit. The training-overlap segments show how much test recall comes from accounts seen in training, but no headline metric excludes them. The iterated best response accumulates unweighted copies, so a gain after round 0 cannot be attributed to adaptation rather than to extra positive weight, and its cost on legitimate traffic is not reported per round. Review times are assumed equal in the queue simulation.
@@ -174,6 +172,18 @@ The limitations recorded after Phase 17 point to the next gaps. Mule chains are 
 
 The intervals reported so far hold the decision threshold fixed, so they leave out the part of the test variation that comes from choosing the threshold on a short validation period with few frauds. The retraining simulation compares policies by pooled cost without any interval. On the review side, the queue is worked in order of arrival by a single server, although a team can order alerts by expected loss and has several reviewers. The stress tests on mule chains and shared mules are run separately, whereas laundering networks combine them. This phase addresses these points and restructures the evaluation section of the README, which has grown into one paragraph.
 
+
+## Phase 20: Joint review policy and laundering networks
+
+Phase 19 compares review orders, team sizes, and review times one at a time, and its priority orders leave low-priority alerts waiting without a bound. The threshold is still chosen without regard to the queue it creates. The mule-network stress test uses one chain per group of thefts, shows that fan-in is invisible at the account that cashes out, and is run against models that never saw a routed theft in training. This phase combines the review decisions into one policy chosen on validation, and extends features and training to laundering networks.
+
+- [ ] Loss-rate order: with review times that depend on the transaction type, rank waiting alerts by expected loss per unit of expected review time, and compare with the expected-loss order under the same review times
+- [ ] Bounded waiting: a priority order in which alerts older than $g$ steps go first, with the exposure and the maximum delay reported per $g$ between the expected-loss and the first-in, first-out order
+- [ ] Threshold choice under the queue: choose the threshold on validation by misclassification cost plus a cost per amount-step of delay, with the review queue simulated at each candidate, and compare with the unconstrained threshold on the test fold
+- [ ] Second-order network features: point-in-time number of distinct accounts two hops upstream of the originator and the destination, switched by a feature group, with leakage tests and the incremental state of the scoring service
+- [ ] Networks that split and merge: route each theft through $r$ parallel chains that end at one receiving account, as a further parameter of the `mule-network` strategy
+- [ ] Routed copies in evasion-augmented training: copies of training-fold thefts routed through chains, evaluated on a grid of $(q, k, s)$ against the unaugmented model
+- [ ] `docs/methodology.md`, model card, and README sections on the Phase 20 additions, with their assumptions
 
 
 ## Requires the PaySim file
