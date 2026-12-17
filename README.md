@@ -131,8 +131,8 @@ The test fold is scored once at $t^\ast$. The tables below list the questions th
 | What recall can be claimed from reviewed alerts? | Stratified random audit of unflagged rows (Horvitz and Thompson, 1952), and the audit size for a target interval width (Cochran, 1977) | `audit` |
 | What is lost if only $k \le B$ alerts per step are worked? | Threshold rule capped at the $k$ highest scores of each step, $k$ chosen on validation | `capacity` |
 | How long do alerts wait if none is dropped? | Simulated review queue: backlog, delay, and fraud amount waiting | `capacity.queue` |
-| Which alerts should be worked first? | Queue ordered by arrival, by score, or by expected loss | `capacity.review_orders` |
-| Do shifts, review times, and team size matter? | Queue under an hour-of-day budget, unequal review times, and several reviewers | `capacity.profiles`, `capacity.review_times`, `capacity.team_sizes` |
+| Which alerts should be worked first? | Queue ordered by arrival, by score, or by expected loss, the order that minimises the expected exposure when reviews take equal time (Smith, 1956) | `capacity.review_orders` |
+| Do shifts, review times, and team size matter? | Queue under an hour-of-day budget, unequal review times, and several reviewers (Harchol-Balter, 2013) | `capacity.profiles`, `capacity.review_times`, `capacity.team_sizes` |
 
 **Stability, comparison, and training choices.** Each row is a command that refits the model or compares finished runs.
 
@@ -240,6 +240,8 @@ fraud-detection evasion --strategy best-response --parts 2 4 8 --steps 1 2 4 --d
     --output artifacts/evasion
 fraud-detection evasion --strategy mule-chain --hops 0 1 2 4 --steps 1 3 --output artifacts/evasion
 fraud-detection evasion --strategy shared-mule --thefts 1 2 4 8 --output artifacts/evasion
+fraud-detection evasion --strategy mule-network --thefts 1 4 --hops 0 2 --steps 1 3 \
+    --output artifacts/evasion
 fraud-detection iterated-response --parts 2 4 8 --steps 1 4 --delays 0 1 6 --rounds 3 \
     --weighted-copies --output artifacts/evasion
 fraud-detection evasion-augmentation --parts 4 --steps 2 --output artifacts/evasion
@@ -341,9 +343,9 @@ The tests use the synthetic generator and hand-built fixtures, never the real fi
 - The test period covers a few days and a limited number of frauds. Test metrics should be read with the block bootstrap intervals of `fraud_detection.evaluation.uncertainty`, which resample whole steps.
 - Labels are assumed known for the whole training period; real fraud labels arrive with delay.
 - Test metrics include accounts that also appear in training. The training run reports the metrics separately for destinations absent from the training fold, with an interval of the recall difference, but the headline metrics cover all test rows.
-- Evasion is simulated by editing fraudulent rows with five fixed strategies and one combination of two of them; PaySim fraud itself does not adapt to the detector. Augmented training is evaluated on split, spread, and delayed-cash-out edits, and mule chains and shared receiving accounts are tested separately, never in one network. The iterated best response lets the adversary respond to refitted models through a cross-fitted probe, without a guarantee of convergence.
+- Evasion is simulated by editing fraudulent rows with five fixed strategies and two combinations of them (spread splitting with a delayed cash-out, and shared accounts with mule chains); PaySim fraud itself does not adapt to the detector. Augmented training is evaluated on split, spread, and delayed-cash-out edits only, not on mule chains or networks. The simulated networks use one chain per group of thefts, whereas real ones split and merge flows. The iterated best response lets the adversary respond to refitted models through a cross-fitted probe, without a guarantee of convergence.
 - The default cost of a missed fraud does not depend on the amount. The amount-weighted alternative assumes that missed funds are not recovered and uses an assumed review cost.
-- The review-capacity policy treats each hourly step as a separate review period. The first-in, first-out queue carries alerts over, and the hour-of-day profile moves capacity between hours under a fixed daily budget, assuming, for the alert-matched profile, a daily alert cycle that carries over from validation to test. Unequal review times follow an assumed distribution, with the team modelled as a single server.
+- The review-capacity policy treats each hourly step as a separate review period. The first-in, first-out queue carries alerts over, and the hour-of-day profile moves capacity between hours under a fixed daily budget, assuming, for the alert-matched profile, a daily alert cycle that carries over from validation to test. Unequal review times follow an assumed distribution. Review orders and parallel reviewers are simulated separately, with identical reviewers, and the expected-loss order assumes calibrated scores.
 - The planned audit size uses a first-order approximation and the stratum fraud rates of one pilot audit.
 - Point-in-time features require each account's earlier transactions at scoring time.
 
@@ -381,6 +383,8 @@ Elkan, C. (2001). The foundations of cost-sensitive learning. *Proceedings of th
 
 Elkan, C., and Noto, K. (2008). Learning classifiers from only positive and unlabeled data. *Proceedings of the 14th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining*, 213-220.
 
+Harchol-Balter, M. (2013). *Performance Modeling and Design of Computer Systems: Queueing Theory in Action*. Cambridge University Press.
+
 Hinkley, D. V. (1971). Inference about the change-point from cumulative sum tests. *Biometrika*, 58(3), 509-523.
 
 Horvitz, D. G., and Thompson, D. J. (1952). A generalization of sampling without replacement from a finite universe. *Journal of the American Statistical Association*, 47(260), 663-685.
@@ -410,6 +414,8 @@ Prokhorenkova, L., Gusev, G., Vorobev, A., Dorogush, A. V., and Gulin, A. (2018)
 Saerens, M., Latinne, P., and Decaestecker, C. (2002). Adjusting the outputs of a classifier to new a priori probabilities: A simple procedure. *Neural Computation*, 14(1), 21-41.
 
 Saito, T., and Rehmsmeier, M. (2015). The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets. *PLoS ONE*, 10(3), e0118432.
+
+Smith, W. E. (1956). Various optimizers for single-stage production. *Naval Research Logistics Quarterly*, 3(1-2), 59-66.
 
 Vovk, V., Gammerman, A., and Shafer, G. (2005). *Algorithmic Learning in a Random World*. Springer.
 
