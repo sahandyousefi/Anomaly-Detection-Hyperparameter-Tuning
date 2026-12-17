@@ -330,7 +330,9 @@ def review_order_section(rows: list[dict[str, Any]]) -> str:
     intro = (
         "Review queue under different orders of the waiting alerts, with the same "
         "alerts and budget. `expected_loss` ranks by the calibrated probability of "
-        "fraud times the amount. `mean_fraud_delay` covers every alerted fraud, "
+        "fraud times the amount, and `loss_rate`, present when review times "
+        "depend on the transaction type, divides it by the expected review time. "
+        "`mean_fraud_delay` covers every alerted fraud, "
         "with unreviewed ones censored at the last step, and "
         "`exposure_vs_arrival` is the fraud amount times delay relative to the "
         "first-in, first-out order.\n\n"

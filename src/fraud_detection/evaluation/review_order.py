@@ -2,7 +2,7 @@ r"""Order in which a review team works the waiting alerts.
 
 The review queue of :mod:`fraud_detection.evaluation.review_queue` works
 alerts in order of arrival. When alerts wait, the order decides which frauds
-are confirmed early. Three rules are compared under the same alerts and the
+are confirmed early. The following rules are compared under the same alerts and the
 same budget :math:`B_\tau`:
 
 ``arrival``
@@ -12,6 +12,9 @@ same budget :math:`B_\tau`:
 ``expected_loss``
     Highest :math:`p_i \, \mathrm{amount}_i` first, with :math:`p_i` a
     calibrated probability of fraud.
+``loss_rate``
+    Highest :math:`p_i \, \mathrm{amount}_i / w_i` first, with :math:`w_i` the
+    expected review time, when review times are unequal.
 
 With :math:`y_i` the label and :math:`d_i` the delay of alert :math:`i`,
 censored at the last step for unreviewed alerts, the exposure of the frauds is
@@ -29,8 +32,16 @@ one unit of time, working the highest weight first minimises the waiting weight
 at the end of every step by an exchange argument, so ``expected_loss``
 minimises :math:`\mathbb{E}[E]` among all orders, for any arrival pattern and
 capacity profile. This is the unit-time case of weighted completion-time
-scheduling (Smith, 1956). With unequal review times the rule ignores the
-duration and is no longer optimal.
+scheduling (Smith, 1956).
+
+With unequal review times ``expected_loss`` ignores that a long review holds
+back the alerts behind it. ``loss_rate`` ranks by the weight removed from the
+queue per unit of review work. The rule minimises the weighted completion time
+when all alerts are present at the start (Smith, 1956), and the mean weighted
+wait in a stationary queue with Poisson arrivals and alert classes (Cox and
+Smith, 1961). For the arrivals of a given log it is a heuristic, since a long
+review that has started can delay a heavier alert that arrives later. The two
+rules are equal when every review takes the same time.
 
 The property concerns the expectation under :math:`p_i`. The realised exposure
 on a test fold can be lower under another order. Calibration of the score alone
@@ -41,6 +52,8 @@ of unreviewed frauds show.
 
 References
 ----------
+Cox, D. R., and Smith, W. L. (1961). Queues. Methuen.
+
 Smith, W. E. (1956). Various optimizers for single-stage production. Naval
 Research Logistics Quarterly, 3(1-2), 59-66.
 """
@@ -60,6 +73,7 @@ from fraud_detection.evaluation.review_queue import (
 ARRIVAL = "arrival"
 SCORE = "score"
 EXPECTED_LOSS = "expected_loss"
+LOSS_RATE = "loss_rate"
 _QUEUE_METRICS: tuple[str, ...] = (
     "mean_delay",
     "p90_delay",
@@ -110,8 +124,9 @@ def compare_review_orders(
     threshold: float,
     capacity: int | ArrayLike,
     probability: ArrayLike | None = None,
+    durations: ArrayLike | None = None,
 ) -> pd.DataFrame:
-    """Review queue worked by arrival, by score, and by expected loss.
+    """Review queue worked by arrival and under each priority rule.
 
     Parameters
     ----------
@@ -123,7 +138,12 @@ def compare_review_orders(
         Reviews per step, constant or by hour of day.
     probability
         Calibrated probability of fraud of each row, for the
-        ``expected_loss`` order; that order is left out when ``None``.
+        ``expected_loss`` and ``loss_rate`` orders; both are left out when
+        ``None``.
+    durations
+        Review time of each row in standard reviews, used by every order.
+        ``None`` gives equal review times and leaves ``loss_rate`` out,
+        since it then equals ``expected_loss``.
 
     Returns
     -------
@@ -141,6 +161,8 @@ def compare_review_orders(
     priorities = {ARRIVAL: None, SCORE: scores}
     if weight is not None:
         priorities[EXPECTED_LOSS] = weight
+        if durations is not None:
+            priorities[LOSS_RATE] = weight / np.asarray(durations, dtype=float)
     rows = {
         name: _summary(
             simulate_queue(
@@ -150,6 +172,7 @@ def compare_review_orders(
                 amount,
                 threshold,
                 capacity,
+                durations,
                 priority=priority,
             ),
             weight,
@@ -183,6 +206,7 @@ def _summary(result: QueueResult, weight: np.ndarray | None) -> dict[str, float]
 __all__ = [
     "ARRIVAL",
     "EXPECTED_LOSS",
+    "LOSS_RATE",
     "ORDER_METRICS",
     "SCORE",
     "compare_review_orders",

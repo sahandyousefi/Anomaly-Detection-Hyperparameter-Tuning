@@ -71,6 +71,49 @@ def test_expected_loss_order_is_optimal_for_equal_review_times(seed: int) -> Non
     assert exposure(weight) == pytest.approx(best)
 
 
+@pytest.mark.parametrize("seed", range(5))
+def test_loss_rate_order_is_optimal_when_all_alerts_are_present(seed: int) -> None:
+    # Smith's rule holds for completion times, so one unit of work per step and
+    # integer durations make the delay a completion time
+    rng = np.random.default_rng(seed)
+    n = 5
+    durations = rng.integers(1, 5, n).astype(float)
+    steps = np.r_[np.ones(n, dtype=int), int(durations.sum()) + 1]
+    durations = np.r_[durations, 1.0]
+    weight = np.r_[rng.lognormal(0, 1, n), 0.0]
+    scores = np.r_[np.ones(n), 0.0]
+
+    def exposure(priority: np.ndarray) -> float:
+        alerts = simulate_queue(
+            np.zeros(n + 1, dtype=int),
+            scores,
+            steps,
+            weight,
+            0.5,
+            1,
+            durations,
+            priority=priority,
+        ).alerts
+        return float((alerts["amount"] * alerts["delay"]).sum())
+
+    orders = (np.r_[np.array(order, float), 0.0] for order in permutations(range(n)))
+    assert exposure(weight / durations) == pytest.approx(min(map(exposure, orders)))
+
+
+def test_loss_rate_uses_the_review_times() -> None:
+    y, scores, steps, amount = _fold()
+    durations = np.where(np.arange(len(y)) % 2, 1.6, 0.4)
+    table = compare_review_orders(
+        y, scores, steps, amount, 0.7, 4, scores, durations=durations
+    )
+    assert table.index.tolist() == ["arrival", "score", "expected_loss", "loss_rate"]
+    expected = table["expected_amount_steps"]
+    assert expected["loss_rate"] < expected["expected_loss"] < expected["arrival"]
+    timed = simulate_queue(y, scores, steps, amount, 0.7, 4, durations)
+    reference = summarize_queue(timed)["mean_delay"]
+    assert table.loc["arrival", "mean_delay"] == pytest.approx(reference)
+
+
 @pytest.mark.parametrize("capacity", [4, [0] * 8 + [12] * 8 + [3] * 8])
 def test_arrival_priority_reproduces_the_fifo_queue(capacity) -> None:
     y, scores, steps, amount = _fold()

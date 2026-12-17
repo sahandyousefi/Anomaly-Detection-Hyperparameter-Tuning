@@ -148,7 +148,9 @@ class EvaluationConfig:
     ``review_time_draws`` times), which also apply only when
     ``review_capacity`` is set, compare the review queue under unequal review
     times with the equal-time queue (see
-    :mod:`fraud_detection.evaluation.review_times`).
+    :mod:`fraud_detection.evaluation.review_times`). The comparison of review
+    orders uses the times of ``review_time_by_type`` when they are set (see
+    :mod:`fraud_detection.evaluation.review_order`).
     ``review_team_sizes``, which also applies only when ``review_capacity`` is
     set, lists numbers of reviewers who share the budget equally, compared
     with a single server of the same rate under those review times (see

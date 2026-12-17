@@ -222,8 +222,16 @@ def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
 
     raw["evaluation"]["review_capacity_profile"] = [1.0] * 12 + [3.0] * 12
     path.write_text(yaml.safe_dump(raw))
-    operator = run_training(df, load_config(path)).capacity["profiles"]
-    assert [row["profile"] for row in operator] == ["flat", "operator"]
+    raw["evaluation"]["review_time_by_type"] = {"TRANSFER": 2.0}
+    path.write_text(yaml.safe_dump(raw))
+    capacity = run_training(df, load_config(path)).capacity
+    assert [row["profile"] for row in capacity["profiles"]] == ["flat", "operator"]
+    assert [row["order"] for row in capacity["review_orders"]] == [
+        "arrival",
+        "score",
+        "expected_loss",
+        "loss_rate",
+    ]
 
 
 def test_missing_data_file_reports_instructions(config_path: Path) -> None:

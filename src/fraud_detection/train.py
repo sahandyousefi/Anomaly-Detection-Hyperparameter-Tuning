@@ -27,7 +27,8 @@ threshold choice is repeated on resampled validation steps (under the same
 condition), the top-k-per-step alert
 cap and the first-in, first-out review queue of the test alerts in
 ``metrics.json`` (when ``evaluation.review_capacity`` is set, with the queue
-worked by arrival, by score, and by expected loss, the flat budget compared
+worked by arrival, by score, and by expected loss (also per unit of review
+time when ``evaluation.review_time_by_type`` is set), the flat budget compared
 with an hour-of-day profile when ``evaluation.review_capacity_profile`` is also
 set, equal review times compared with unequal ones under
 ``evaluation.review_time_by_type`` and ``evaluation.review_time_cv``, and a
@@ -119,7 +120,7 @@ from fraud_detection.evaluation.prior_shift import calibrated_prior_shift
 from fraud_detection.evaluation.review_order import compare_review_orders
 from fraud_detection.evaluation.review_queue import simulate_queue, summarize_queue
 from fraud_detection.evaluation.review_team import compare_team_sizes
-from fraud_detection.evaluation.review_times import compare_review_times
+from fraud_detection.evaluation.review_times import compare_review_times, type_durations
 from fraud_detection.evaluation.segments import segment_frame, segment_metrics
 from fraud_detection.evaluation.threshold_adaptation import threshold_adaptation
 from fraud_detection.evaluation.threshold_uncertainty import threshold_uncertainty
@@ -433,6 +434,13 @@ def _review_orders(
     if folds.y_validation.nunique() == 2:
         calibrator = fit_calibrator(folds.y_validation, validation_scores)
         probability = calibrator.transform(test_scores)
+    durations = None
+    if config.evaluation.review_time_by_type:
+        durations = type_durations(
+            split.test["type"].astype(str).to_numpy(),
+            np.asarray(test_scores, dtype="float64") >= threshold,
+            config.evaluation.review_time_by_type,
+        )
     table = compare_review_orders(
         folds.y_test.to_numpy(),
         test_scores,
@@ -441,6 +449,7 @@ def _review_orders(
         threshold,
         config.evaluation.review_capacity,
         probability,
+        durations,
     )
     return table.reset_index().to_dict("records")
 
