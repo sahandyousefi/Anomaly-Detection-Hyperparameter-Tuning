@@ -174,7 +174,6 @@ The limitations recorded after Phase 17 point to the next gaps. Mule chains are 
 
 The intervals reported so far hold the decision threshold fixed, so they leave out the part of the test variation that comes from choosing the threshold on a short validation period with few frauds. The retraining simulation compares policies by pooled cost without any interval. On the review side, the queue is worked in order of arrival by a single server, although a team can order alerts by expected loss and has several reviewers. The stress tests on mule chains and shared mules are run separately, whereas laundering networks combine them. This phase addresses these points and restructures the evaluation section of the README, which has grown into one paragraph.
 
-- [ ] Mule networks: route $q$ thefts through a shared chain of $k$ intermediate accounts over $s$ steps, and report event recall and the ranking of receiving accounts
 - [ ] Restructure the evaluation section of the README into a table of questions, methods, and outputs, with the details left to `docs/methodology.md`
 - [ ] `docs/methodology.md`, model card, and README sections on the Phase 19 additions, with their assumptions
 
@@ -331,3 +330,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-16: Intervals for the retraining policies: paired block bootstrap over the steps of the horizon for the pooled cost difference of each policy from the static model, conditional on the fitted models
 - [x] 2026-12-17: Review order: alerts worked by score or by expected loss (calibrated score times amount) instead of by arrival, under the same budget, compared on the delay of frauds and the fraud amount waiting
 - [x] 2026-12-17: Parallel reviewers: $c$ reviewers with a rate of $B / c$ each in the review queue with unequal review times, compared with the single server of rate $B$
+- [x] 2026-12-17: Mule networks: route $q$ thefts through a shared chain of $k$ intermediate accounts over $s$ steps, and report event recall and the ranking of receiving accounts

@@ -200,6 +200,7 @@ EVASION_STRATEGIES: dict[str, str] = {
     "best_response": "Best response",
     "mule_chain": "Mule chain",
     "shared_mule": "Shared mule",
+    "mule_network": "Mule network",
 }
 EVASION_ABLATIONS: dict[str, str] = {
     "feature": "feature-group ablation",

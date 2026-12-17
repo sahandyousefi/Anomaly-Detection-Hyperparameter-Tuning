@@ -22,6 +22,7 @@ from fraud_detection.evaluation.evasion import (
     paired_cash_outs,
     route_and_spread,
     route_through_mules,
+    route_through_network,
     share_receiving_accounts,
     split_transfers,
     spread_and_delay,
@@ -935,3 +936,103 @@ def test_cli_shared_mule(tmp_path: Path) -> None:
     section = evasion_section(out)
     assert section is not None and "### Shared mule" in section
     assert "| thefts |" in section and "account_pr_auc_max" in section
+
+
+def _network(df: pd.DataFrame, n_thefts: int, n_hops: int):
+    return route_through_network(
+        df, df.index[df["type"] == "TRANSFER"], n_thefts, n_hops
+    )
+
+
+def test_network_shares_the_chain_and_the_receiving_account():
+    df = _thefts(3)
+    perturbed = _network(df, 2, 2)
+    log = perturbed.log.set_axis(perturbed.source)
+    first, second = mule_account(100, 1), mule_account(100, 2)
+    for i, theft in enumerate((100, 102)):
+        hops = log.loc[[theft]]
+        assert hops["nameOrig"].tolist() == [f"V{i}", first, second]
+        assert hops["nameDest"].tolist() == [first, second, "M0"]
+        assert log.loc[theft + 1, "nameOrig"] == "M0"
+    # The last group holds one theft, which is a plain chain
+    alone = log.loc[[104]]
+    assert alone["nameDest"].tolist() == [
+        mule_account(104, 1),
+        mule_account(104, 2),
+        "M2",
+    ]
+
+
+def test_network_special_cases_are_the_chain_and_the_shared_mule(log):
+    transfers = log.index[(log["isFraud"] == 1) & (log["type"] == "TRANSFER")]
+    chain = route_through_network(log, transfers, 1, 2)
+    pd.testing.assert_frame_equal(chain.log, route_through_mules(log, transfers, 2).log)
+    shared = route_through_network(log, transfers, 3, 0)
+    pd.testing.assert_frame_equal(
+        shared.log, share_receiving_accounts(log, transfers, 3).log
+    )
+
+
+def test_network_keeps_a_separate_chain_for_a_separate_account():
+    df = _thefts(3)
+    df.loc[102, "nameOrig"] = "M0"
+    perturbed = _network(df, 3, 1)
+    log = perturbed.log.set_axis(perturbed.source)
+    shared = mule_account(100, 1)
+    assert log.loc[[100], "nameDest"].tolist() == [shared, "M0"]
+    assert log.loc[[104], "nameDest"].tolist() == [shared, "M0"]
+    assert log.loc[[102], "nameDest"].tolist() == [mule_account(102, 1), "M1"]
+
+
+def test_network_fan_in_is_visible_at_the_first_account_only():
+    df = _thefts(3)
+    features = load_config(REPO_ROOT / "configs" / "default.yaml").features
+    table = build_features(_network(df, 3, 1).log, features)
+    received = table[table["type"] == "TRANSFER"]
+    senders = received.groupby("nameDest")["dest_prior_distinct_senders"]
+    assert senders.get_group(mule_account(100, 1)).tolist() == [0, 1, 2]
+    assert senders.get_group("M0").tolist() == [0, 1, 1]
+
+
+def test_shared_chain_needs_a_label_for_every_transfer():
+    df = _thefts(2)
+    with pytest.raises(ValueError, match="chains"):
+        route_through_mules(df, [100, 102], 1, pd.Series({100: 100}))
+
+
+def test_mule_network_strategy_nests_chain_and_shared_mule(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    output = evasion_from_config(
+        log, config, "mule-network", (1, 3), steps=(1, 2), hops=(0, 1)
+    )
+    table = output.table
+    assert table.index.names == ["thefts", "hops", "steps"]
+    assert len(table) == 8 and set(output.truncated) == set(table.index)
+    assert table["events"].nunique() == 1
+    chain = evasion_from_config(log, config, "mule-chain", (0, 1), steps=(1, 2)).table
+    pd.testing.assert_frame_equal(table.loc[1][chain.columns], chain)
+    shared = evasion_from_config(log, config, "shared-mule", (1, 3)).table
+    pd.testing.assert_series_equal(
+        table.loc[(3, 0, 1)], shared.loc[3], check_names=False
+    )
+    # Intermediate accounts are mules, and a shared chain needs fewer of them
+    mules = table["mule_accounts"]
+    assert mules[(3, 0, 1)] < mules[(3, 1, 1)] < mules[(1, 1, 1)]
+
+
+def test_cli_mule_network(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
+    grid = ["--thefts", "1", "4", "--hops", "2", "--steps", "3"]
+    assert cli.main(["evasion", "--strategy", "mule-network", *grid, *args]) == 0
+    run = json.loads((out / "evasion_mule_network_run.json").read_text())
+    assert run["settings"] == {"thefts": [1, 4], "hops": [2], "steps": [3]}
+    assert set(run["truncated_spreads"]) == {"1,2,3", "4,2,3"}
+    section = evasion_section(out)
+    assert section is not None and "### Mule network" in section
+    assert "| thefts | hops | steps |" in section

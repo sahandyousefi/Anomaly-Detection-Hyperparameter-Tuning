@@ -92,6 +92,22 @@ Shared mule
     account, which avoids a transfer from an account to itself. Every theft
     remains an event of its own.
 
+Mule network
+    Laundering networks combine the two patterns above. The fraudulent
+    transfers are grouped as for the shared mule, and all :math:`q` thefts of
+    a group are routed through the same :math:`k` intermediate accounts to
+    the shared receiving account, :math:`V_j \to I_1 \to \dots \to I_k \to M`
+    for :math:`j = 1, \dots, q`, with the hops of each theft on :math:`s`
+    consecutive steps as for the mule chain. :math:`q = 1` gives the mule
+    chain and :math:`k = 0` the shared mule. The fan-in moves to the first
+    intermediate account: :math:`I_1` receives from :math:`q` victims,
+    whereas every later account, :math:`M` included, receives all its funds
+    from one sender. A theft that keeps its own receiving account keeps a
+    chain of its own as well. The balance columns of the intermediate
+    accounts are those of the mule chain, which assumes that each theft is
+    passed on in full before the next one arrives, also when the hops of two
+    thefts overlap in time.
+
 Best response
     The strategies above give every fraud event the same edit, which
     describes a fraudster with a fixed strategy. A fraudster who can probe
@@ -284,6 +300,7 @@ def route_through_mules(
     df: pd.DataFrame,
     rows: pd.Index | Sequence[Any],
     n_hops: int | pd.Series,
+    chains: pd.Series | None = None,
 ) -> PerturbedLog:
     """Route each selected transfer through a chain of intermediate accounts.
 
@@ -296,6 +313,10 @@ def route_through_mules(
     n_hops
         Number of intermediate accounts :math:`k`, at least 0: one value for
         all transfers, or a Series indexed by the labels of ``rows``.
+    chains
+        Label that names the intermediate accounts of each transfer, indexed
+        by the labels of ``rows``; transfers with the same value share their
+        accounts. Each transfer has a chain of its own when ``None``.
 
     Returns
     -------
@@ -322,6 +343,13 @@ def route_through_mules(
     sends = (k > 0) & (hop > 0)
     receives = (k > 0) & (hop < k)
     labels = source.to_numpy()
+    if chains is not None:
+        routed = k > 0
+        if not np.isin(labels[routed], chains.index).all():
+            raise ValueError("chains must have a value for every selected row.")
+        # Mapping only the routed rows keeps integer labels free of NaN
+        labels = labels.astype(object)
+        labels[routed] = chains.loc[labels[routed]].to_numpy()
     if sends.any():
         log.loc[sends, "nameOrig"] = [
             mule_account(label, j)
@@ -473,6 +501,52 @@ def share_receiving_accounts(
     log["nameOrig"] = pd.Series(orig).astype(df["nameOrig"].dtype)
     log["nameDest"] = pd.Series(dest).astype(df["nameDest"].dtype)
     return PerturbedLog(log, df.index.copy())
+
+
+def route_through_network(
+    df: pd.DataFrame,
+    transfers: pd.Index | Sequence[Any],
+    n_thefts: int,
+    n_hops: int,
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> PerturbedLog:
+    """Route groups of thefts through one chain and one receiving account each.
+
+    Parameters
+    ----------
+    df
+        Transactions in PaySim layout.
+    transfers
+        Index labels of the fraudulent transfers to route.
+    n_thefts
+        Number of thefts :math:`q` per network, at least 1, grouped as in
+        :func:`share_receiving_accounts`.
+    n_hops
+        Number of intermediate accounts :math:`k` shared by the thefts of a
+        network, at least 0.
+    target
+        Binary label column.
+    time_column
+        Step column.
+
+    Returns
+    -------
+    PerturbedLog
+        Log with :math:`k + 1` hops in place of each transfer, all in the
+        step of the transfer. The intermediate accounts are named after the
+        first theft that uses the receiving account. Pass the result to
+        :func:`spread_parts` to place the hops on consecutive steps.
+    """
+    shared = share_receiving_accounts(df, transfers, n_thefts, target, time_column)
+    log = shared.log.set_axis(shared.source)
+    selected = log.loc[log.index.isin(pd.Index(transfers))]
+    ordered = selected.sort_values(time_column, kind="stable")
+    # Within a group, thefts that reach the same account use the same chain
+    group = np.arange(len(ordered)) // n_thefts
+    labels = pd.Series(ordered.index, index=ordered.index)
+    chains = labels.groupby([group, ordered["nameDest"].astype(str)]).transform("first")
+    return route_through_mules(log, ordered.index, n_hops, chains)
 
 
 def paired_cash_outs(

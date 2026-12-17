@@ -35,6 +35,15 @@ these accounts (:mod:`fraud_detection.evaluation.account_ranking`). The mule
 share falls as :math:`q` grows, so the account-level PR-AUC has a different
 chance level in every row.
 
+The ``mule-network`` strategy combines the two: groups of :math:`q` thefts
+share a chain of :math:`k` intermediate accounts and the receiving account at
+its end, with the hops on :math:`s` steps
+(:func:`fraud_detection.evaluation.evasion.route_through_network`). The table
+has one row per :math:`(q, k, s)` and the account columns of ``shared-mule``,
+where the intermediate accounts count as mules. Including :math:`q = 1` and
+:math:`k = 0`, as the defaults do, gives the chain alone, the shared account
+alone, and the unedited log in the same table.
+
 With ``--ablate``, the stress test is repeated with the full feature set and
 with each named group disabled (``balance`` for the balance residuals,
 ``network`` for :mod:`fraud_detection.features.network`, ``window`` for the
@@ -65,6 +74,8 @@ Usage::
         --delays 0 1 6
     fraud-detection evasion --strategy mule-chain --hops 0 1 2 4 --steps 1 3
     fraud-detection evasion --strategy shared-mule --thefts 1 2 4 8
+    fraud-detection evasion --strategy mule-network --thefts 1 4 --hops 0 2 \
+        --steps 1 3
 """
 
 from __future__ import annotations
@@ -106,6 +117,7 @@ from fraud_detection.evaluation.evasion import (
     fraud_transfers_in,
     paired_cash_outs,
     route_through_mules,
+    route_through_network,
     share_receiving_accounts,
     split_transfers,
     spread_and_delay,
@@ -127,6 +139,7 @@ STRATEGIES: dict[str, tuple[str, ...]] = {
     "best-response": ("parts", "steps", "delay"),
     "mule-chain": ("hops", "steps"),
     "shared-mule": ("thefts",),
+    "mule-network": ("thefts", "hops", "steps"),
 }
 _GRID_STRATEGIES = ("spread-and-delay", "best-response")
 DEFAULT_VALUES: dict[str, tuple[int, ...]] = {
@@ -137,11 +150,14 @@ DEFAULT_VALUES: dict[str, tuple[int, ...]] = {
     "best-response": (2, 4, 8),
     "mule-chain": (0, 1, 2, 4),
     "shared-mule": (1, 2, 4, 8),
+    "mule-network": (1, 4),
 }
-# Strategies whose single parameter is not the number of parts
-_NOT_SPLITTING = ("delayed-cash-out", "mule-chain", "shared-mule")
+# Strategies whose first parameter is not the number of parts
+_NOT_SPLITTING = ("delayed-cash-out", "mule-chain", "shared-mule", "mule-network")
+_SHARED_ACCOUNT_STRATEGIES = ("shared-mule", "mule-network")
 DEFAULT_SPREAD_STEPS: tuple[int, ...] = (1, 2, 4)
 DEFAULT_COMBINED_DELAYS: tuple[int, ...] = (0, 1, 6)
+DEFAULT_NETWORK_HOPS: tuple[int, ...] = (0, 2)
 
 Setting = int | tuple[int, ...]
 
@@ -165,9 +181,9 @@ class EvasionOutput:
         edit because the test fold ended: cash-outs placed on the last test
         step for ``delayed-cash-out``, transfers whose parts were compressed
         at the first test step for ``spread-splitting``, transfers whose hops
-        were compressed there for ``mule-chain``, and the sum of both for
-        ``spread-and-delay`` and ``best-response``. Empty for
-        ``amount-splitting`` and ``shared-mule``.
+        were compressed there for ``mule-chain`` and ``mule-network``, and
+        the sum of both for ``spread-and-delay`` and ``best-response``. Empty
+        for ``amount-splitting`` and ``shared-mule``.
     cheapest
         For ``best-response``, the cheapest evading edit of every test fraud
         event (``None`` when no edit in the budget evades); otherwise
@@ -299,6 +315,31 @@ def _chain_logs(
     return logs, truncated
 
 
+def _network_logs(
+    df: pd.DataFrame,
+    transfers: pd.Index,
+    thefts: tuple[int, ...],
+    hops: tuple[int, ...],
+    steps: tuple[int, ...],
+    first_step: int,
+    config: Config,
+) -> tuple[dict[Setting, PerturbedLog], dict[Setting, int]]:
+    time_column = config.data.time_column
+    logs: dict[Setting, PerturbedLog] = {}
+    truncated: dict[Setting, int] = {}
+    for q in thefts:
+        for k in hops:
+            routed = route_through_network(
+                df, transfers, q, k, config.data.target, time_column
+            )
+            for s in steps:
+                logs[(q, k, s)] = spread_parts(routed, s, first_step, time_column)
+                truncated[(q, k, s)] = _spread_truncations(
+                    df, routed, transfers, s, first_step, time_column
+                )
+    return logs, truncated
+
+
 def _combined_logs(
     df: pd.DataFrame,
     transfers: pd.Index,
@@ -380,6 +421,7 @@ def evasion_from_config(
     cap: float | None = None,
     steps: tuple[int, ...] | None = None,
     delays: tuple[int, ...] | None = None,
+    hops: tuple[int, ...] | None = None,
 ) -> EvasionOutput:
     """Fit the detector and score the test fold under one evasion strategy.
 
@@ -397,18 +439,23 @@ def evasion_from_config(
         the number of intermediate accounts of a mule chain, or the number
         of thefts per receiving account. Defaults to :data:`DEFAULT_VALUES`.
         One part without a cap, a delay of 0, 0 intermediate accounts, and 1
-        theft per account leave the log unchanged.
+        theft per account leave the log unchanged. For ``mule-network`` the
+        values are the thefts per network.
     cap
         Largest amount of a part for the splitting strategies, or ``None``.
     steps
         Numbers of consecutive steps the parts occupy, for
         ``spread-splitting`` and ``spread-and-delay``, or the hops of a
-        chain, for ``mule-chain``; crossed with ``values``. Defaults to
-        :data:`DEFAULT_SPREAD_STEPS`.
+        chain, for ``mule-chain`` and ``mule-network``; crossed with
+        ``values``. Defaults to :data:`DEFAULT_SPREAD_STEPS`.
     delays
         Cash-out delays of ``spread-and-delay`` and ``best-response``,
         crossed with ``values`` and ``steps``. Defaults to
         :data:`DEFAULT_COMBINED_DELAYS`.
+    hops
+        Numbers of shared intermediate accounts of ``mule-network``, crossed
+        with ``values`` and ``steps``. Defaults to
+        :data:`DEFAULT_NETWORK_HOPS`.
 
     Returns
     -------
@@ -420,6 +467,7 @@ def evasion_from_config(
     values = DEFAULT_VALUES[strategy] if values is None else values
     steps = DEFAULT_SPREAD_STEPS if steps is None else steps
     delays = DEFAULT_COMBINED_DELAYS if delays is None else delays
+    hops = DEFAULT_NETWORK_HOPS if hops is None else hops
     if strategy == "best-response":
         values, steps, delays = response_budget(values, steps, delays)
     seed_everything(config.seed)
@@ -446,6 +494,11 @@ def evasion_from_config(
             q: share_receiving_accounts(df, transfers, q, target, time_column)
             for q in values
         }
+    elif strategy == "mule-network":
+        edited = transfers.append(paired_cash_outs(df, transfers, target, time_column))
+        logs, truncated = _network_logs(
+            df, transfers, values, hops, steps, bounds.test_start, config
+        )
     elif strategy == "spread-splitting":
         edited = transfers
         logs, truncated = _spread_logs(
@@ -465,7 +518,7 @@ def evasion_from_config(
         }
         truncated = {d: int((moved + d > bounds.test_end).sum()) for d in values}
     extra = None
-    if strategy == "shared-mule":
+    if strategy in _SHARED_ACCOUNT_STRATEGIES:
         extra = partial(_account_columns, target=target)
     result, detected = evaluate_with_detections(
         model,
@@ -549,12 +602,13 @@ def feature_ablation(
     cap: float | None = None,
     steps: tuple[int, ...] | None = None,
     delays: tuple[int, ...] | None = None,
+    hops: tuple[int, ...] | None = None,
 ) -> pd.DataFrame:
     """Repeat one stress test under several feature sets, refitting each time.
 
     Parameters
     ----------
-    df, config, strategy, values, cap, steps, delays
+    df, config, strategy, values, cap, steps, delays, hops
         As for :func:`evasion_from_config`.
     settings
         Feature switches keyed by setting label, one refit of the model and
@@ -582,6 +636,7 @@ def feature_ablation(
             cap,
             steps,
             delays,
+            hops,
         )
         tables[key] = output.table.assign(
             n_features=len(feature_columns(features)), threshold=output.threshold
@@ -598,6 +653,7 @@ def window_ablation(
     cap: float | None = None,
     steps: tuple[int, ...] | None = None,
     delays: tuple[int, ...] | None = None,
+    hops: tuple[int, ...] | None = None,
 ) -> pd.DataFrame:
     """Repeat one stress test per window length of the transfer aggregates.
 
@@ -606,7 +662,7 @@ def window_ablation(
 
     Parameters
     ----------
-    df, config, strategy, values, cap, steps, delays
+    df, config, strategy, values, cap, steps, delays, hops
         As for :func:`evasion_from_config`.
     windows
         Window lengths :math:`h`, one refit each; 0 disables the group.
@@ -621,7 +677,7 @@ def window_ablation(
         raise ValueError("windows must not be empty.")
     settings = {h: replace(config.features, window_steps=h) for h in windows}
     return feature_ablation(
-        df, config, strategy, settings, "window_steps", values, cap, steps, delays
+        df, config, strategy, settings, "window_steps", values, cap, steps, delays, hops
     )
 
 
@@ -685,6 +741,7 @@ _TRUNCATION_KEYS = {
     "spread-and-delay": "truncated_edits",
     "best-response": "truncated_edits",
     "mule-chain": "truncated_spreads",
+    "mule-network": "truncated_spreads",
 }
 
 
@@ -784,7 +841,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="S",
         help="Consecutive steps the parts occupy, for spread-splitting,"
         " spread-and-delay and best-response, or the hops of a chain, for"
-        f" mule-chain (default: {list(DEFAULT_SPREAD_STEPS)}).",
+        f" mule-chain and mule-network (default: {list(DEFAULT_SPREAD_STEPS)}).",
     )
     parser.add_argument(
         "--delays",
@@ -804,7 +861,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="K",
         help="Intermediate accounts per fraudulent transfer, for mule-chain"
-        f" (default: {list(DEFAULT_VALUES['mule-chain'])}).",
+        f" (default: {list(DEFAULT_VALUES['mule-chain'])}), or shared"
+        " intermediate accounts per network, for mule-network"
+        f" (default: {list(DEFAULT_NETWORK_HOPS)}).",
     )
     parser.add_argument(
         "--thefts",
@@ -813,7 +872,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         metavar="Q",
         help="Thefts collected by one receiving account, for shared-mule"
-        f" (default: {list(DEFAULT_VALUES['shared-mule'])}).",
+        f" (default: {list(DEFAULT_VALUES['shared-mule'])}), or by one network,"
+        f" for mule-network (default: {list(DEFAULT_VALUES['mule-network'])}).",
     )
     parser.add_argument(
         "--cap",
@@ -861,10 +921,14 @@ def _settings(args: argparse.Namespace) -> dict[str, Any]:
         "delayed-cash-out": args.delays,
         "mule-chain": args.hops,
         "shared-mule": args.thefts,
+        "mule-network": args.thefts,
     }.get(args.strategy, args.parts)
     values = DEFAULT_VALUES[args.strategy] if given is None else tuple(given)
     settings: dict[str, Any] = {STRATEGIES[args.strategy][0]: list(values)}
-    if args.strategy in ("spread-splitting", "mule-chain", *_GRID_STRATEGIES):
+    if args.strategy == "mule-network":
+        hops = DEFAULT_NETWORK_HOPS if args.hops is None else tuple(args.hops)
+        settings["hops"] = list(hops)
+    if "steps" in STRATEGIES[args.strategy]:
         steps = DEFAULT_SPREAD_STEPS if args.steps is None else tuple(args.steps)
         settings["steps"] = list(steps)
     if args.strategy in _GRID_STRATEGIES:
@@ -894,7 +958,7 @@ def _run_group_ablation(
     config: Config,
     args: argparse.Namespace,
     settings: dict[str, Any],
-    grid: tuple[tuple[int, ...], tuple[int, ...] | None, tuple[int, ...] | None],
+    grid: tuple[tuple[int, ...] | None, ...],
     target: Path,
 ) -> None:
     if args.window_steps is not None:
@@ -905,7 +969,7 @@ def _run_group_ablation(
         settings["window_steps"] = args.window_steps[0]
     groups = tuple(args.ablate)
     feature_sets = group_settings(config.features, groups)
-    values, steps, delays = grid
+    values, steps, delays, hops = grid
     table = feature_ablation(
         df,
         config,
@@ -916,6 +980,7 @@ def _run_group_ablation(
         args.cap,
         steps,
         delays,
+        hops,
     )
     settings["ablate"] = list(groups)
     paths = save_ablation(
@@ -945,15 +1010,17 @@ def run_from_args(args: argparse.Namespace) -> int:
     delays = None
     if args.strategy in _GRID_STRATEGIES:
         delays = tuple(settings["delay"])
+    hops = tuple(settings["hops"]) if args.strategy == "mule-network" else None
     target = args.output or config.paths.artifacts / "evasion"
     synthetic = args.synthetic_rows is not None
     if args.ablate is not None:
-        _run_group_ablation(df, config, args, settings, (values, steps, delays), target)
+        grid = (values, steps, delays, hops)
+        _run_group_ablation(df, config, args, settings, grid, target)
         return 0
     if args.window_steps is not None:
         windows = tuple(args.window_steps)
         table = window_ablation(
-            df, config, args.strategy, windows, values, args.cap, steps, delays
+            df, config, args.strategy, windows, values, args.cap, steps, delays, hops
         )
         settings["window_steps"] = list(windows)
         paths = save_window_ablation(
@@ -962,7 +1029,7 @@ def run_from_args(args: argparse.Namespace) -> int:
         _log_ablation(table, paths["markdown"])
         return 0
     output = evasion_from_config(
-        df, config, args.strategy, values, args.cap, steps, delays
+        df, config, args.strategy, values, args.cap, steps, delays, hops
     )
     paths = save_evasion(output, config, target, settings, synthetic)
     if output.cheapest is not None:
