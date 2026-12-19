@@ -179,7 +179,6 @@ The intervals reported so far hold the decision threshold fixed, so they leave o
 
 Phase 19 compares review orders, team sizes, and review times one at a time, and its priority orders leave low-priority alerts waiting without a bound. The threshold is still chosen without regard to the queue it creates. The mule-network stress test uses one chain per group of thefts, shows that fan-in is invisible at the account that cashes out, and is run against models that never saw a routed theft in training. This phase combines the review decisions into one policy chosen on validation, and extends features and training to laundering networks.
 
-- [ ] `docs/methodology.md`, model card, and README sections on the Phase 20 additions, with their assumptions
 
 
 ## Requires the PaySim file
@@ -343,3 +342,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-19: Second-order network features: point-in-time number of distinct accounts two hops upstream of the originator and the destination, switched by a feature group, with leakage tests and the incremental state of the scoring service
 - [x] 2026-12-19: Networks that split and merge: route each theft through $r$ parallel chains that end at one receiving account, as a further parameter of the `mule-network` strategy
 - [x] 2026-12-19: Routed copies in evasion-augmented training: copies of training-fold thefts routed through chains, evaluated on a grid of $(q, k, s)$ against the unaugmented model
+- [x] 2026-12-19: `docs/methodology.md`, model card, and README sections on the Phase 20 additions, with their assumptions

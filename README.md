@@ -72,6 +72,7 @@ All features are row-level or point-in-time, and none uses labels, so they are c
 - **Row-level:** type indicators, cyclic hour of day, merchant-destination flag, $\log(1 + a_i)$, and an amount bin that includes the 200,000 rule limit.
 - **Point-in-time account aggregates:** for originator and destination, the count, mean, and standard deviation of earlier amounts and the time since the previous transaction, computed over $P(i) = \{ j : u(j) = u(i),\ \tau_j < \tau_i \}$. The ratio of the amount to the originator's prior mean is added.
 - **Point-in-time network features:** the number of distinct earlier senders to the destination, the share of its earlier inflows that were transfers, and the number of earlier inflows (all, and transfers only) to the originator, which marks accounts that receive money and then pay it out. Switched by `features.network_features`.
+- **Second-order network features:** the number of distinct accounts two transfers upstream of the originator and of the destination, along paths whose second hop does not precede the first. They register several victims behind one intermediate account. Switched by `features.second_order_network`, off by default.
 - **Windowed transfer aggregates:** the count and sum of transfers sent by the originator and received by the destination in the $h$ steps before the current one, which register a burst of small transfers that a whole-history mean dilutes. Enabled by `features.window_steps` $= h > 0$; the account-state store of the scoring service keeps only the last $h$ steps per account for them.
 - **Balance reconciliation residuals:** the difference between the recorded new balance and the balance implied by the old balance and the amount, for both accounts. They are strongly predictive in PaySim, partly because of how the simulator records balances, and can be switched off with `features.balance_features: false` for an ablation.
 - **Account histories:** optionally, the $L$ most recent earlier transactions of each account as lag columns, used by the GRU model.
@@ -132,6 +133,8 @@ The test fold is scored once at $t^\ast$. The tables below list the questions th
 | What is lost if only $k \le B$ alerts per step are worked? | Threshold rule capped at the $k$ highest scores of each step, $k$ chosen on validation | `capacity` |
 | How long do alerts wait if none is dropped? | Simulated review queue: backlog, delay, and fraud amount waiting | `capacity.queue` |
 | Which alerts should be worked first? | Queue ordered by arrival, by score, or by expected loss, the order that minimises the expected exposure when reviews take equal time (Smith, 1956) | `capacity.review_orders` |
+| What does a limit on the waiting time cost? | Expected-loss order in which alerts older than $g$ steps go first, with exposure and maximum delay per $g$ | `capacity.waiting_bounds` |
+| Should the threshold account for the queue it creates? | Threshold minimising misclassification cost plus a cost per amount-step of delay, against the cost-optimal threshold on the test fold | `capacity.queue_thresholds` |
 | Do shifts, review times, and team size matter? | Queue under an hour-of-day budget, unequal review times, and several reviewers (Harchol-Balter, 2013) | `capacity.profiles`, `capacity.review_times`, `capacity.team_sizes` |
 
 **Stability, comparison, and training choices.** Each row is a command that refits the model or compares finished runs.
@@ -151,10 +154,11 @@ The test fold is scored once at $t^\ast$. The tables below list the questions th
 | Question | Method | Command |
 |---|---|---|
 | Does a fixed edit hide thefts? | Amount splitting within a step or across steps, delayed cash-out, and their combination | `evasion --strategy amount-splitting`, `spread-splitting`, `delayed-cash-out`, `spread-and-delay` |
-| Does laundering through other accounts hide them? | Chains of intermediate accounts, one receiving account for several thefts, and networks that combine both | `evasion --strategy mule-chain`, `shared-mule`, `mule-network` |
+| Does laundering through other accounts hide them? | Chains of intermediate accounts, one receiving account for several thefts, and networks that combine both, with one or several parallel chains | `evasion --strategy mule-chain`, `shared-mule`, `mule-network` |
 | What can a fraudster who probes the detector hide? | Cheapest evading edit per event within a budget | `evasion --strategy best-response` |
 | Which features carry the detection? | Same test with a feature group disabled or a different aggregation window | `evasion --ablate`, `evasion --window-steps` |
 | Does training on edited copies help? | Copies of training frauds, fixed or drawn edits, with optional $1/k$ weights, tested on a grid of edits | `evasion-augmentation` |
+| Does training on laundered copies help? | Copies of training thefts routed through mule networks, tested on a grid of networks | `routing-augmentation` |
 | Does the gain survive an adversary who adapts? | Best response and refit in alternation (Dalvi et al., 2004) | `iterated-response` |
 
 ### Explanations
@@ -240,8 +244,9 @@ fraud-detection evasion --strategy best-response --parts 2 4 8 --steps 1 2 4 --d
     --output artifacts/evasion
 fraud-detection evasion --strategy mule-chain --hops 0 1 2 4 --steps 1 3 --output artifacts/evasion
 fraud-detection evasion --strategy shared-mule --thefts 1 2 4 8 --output artifacts/evasion
-fraud-detection evasion --strategy mule-network --thefts 1 4 --hops 0 2 --steps 1 3 \
+fraud-detection evasion --strategy mule-network --thefts 1 4 --hops 0 2 --steps 1 3 --chains 1 2 \
     --output artifacts/evasion
+fraud-detection routing-augmentation --thefts 4 --hops 2 --steps 3 --output artifacts/evasion
 fraud-detection iterated-response --parts 2 4 8 --steps 1 4 --delays 0 1 6 --rounds 3 \
     --weighted-copies --output artifacts/evasion
 fraud-detection evasion-augmentation --parts 4 --steps 2 --output artifacts/evasion
@@ -313,7 +318,8 @@ Notebooks 01 and 02 run on the PaySim file when it is present and on synthetic d
 |   |-- cli.py                  fraud-detection console script
 |   |-- train.py, tune.py, evaluate.py, report.py
 |   |-- backtest.py, label_delay.py, retraining.py, cost_weighting.py, compare_runs.py,
-|   |   feedback_loop.py, evasion.py, evasion_augmentation.py, iterated_response.py
+|   |   feedback_loop.py, evasion.py, evasion_augmentation.py, routing_augmentation.py,
+|   |   iterated_response.py
 |   |-- data/                   loading, split, resampling, cost weights, synthetic data,
 |   |                           pinning
 |   |-- features/               row-level, point-in-time, network, window, and history features
@@ -343,9 +349,9 @@ The tests use the synthetic generator and hand-built fixtures, never the real fi
 - The test period covers a few days and a limited number of frauds. Test metrics should be read with the block bootstrap intervals of `fraud_detection.evaluation.uncertainty`, which resample whole steps.
 - Labels are assumed known for the whole training period; real fraud labels arrive with delay.
 - Test metrics include accounts that also appear in training. The training run reports the metrics separately for destinations absent from the training fold, with an interval of the recall difference, but the headline metrics cover all test rows.
-- Evasion is simulated by editing fraudulent rows with five fixed strategies and two combinations of them (spread splitting with a delayed cash-out, and shared accounts with mule chains); PaySim fraud itself does not adapt to the detector. Augmented training is evaluated on split, spread, and delayed-cash-out edits only, not on mule chains or networks. The simulated networks use one chain per group of thefts, whereas real ones split and merge flows. The iterated best response lets the adversary respond to refitted models through a cross-fitted probe, without a guarantee of convergence.
+- Evasion is simulated by editing fraudulent rows with five fixed strategies and two combinations of them (spread splitting with a delayed cash-out, and shared accounts with mule chains); PaySim fraud itself does not adapt to the detector. The simulated networks split thefts into equal parts over chains of equal length, and training with routed copies is tested on networks from the same scheme. The iterated best response lets the adversary respond to refitted models through a cross-fitted probe, without a guarantee of convergence, and its budget does not include routing.
 - The default cost of a missed fraud does not depend on the amount. The amount-weighted alternative assumes that missed funds are not recovered and uses an assumed review cost.
-- The review-capacity policy treats each hourly step as a separate review period. The first-in, first-out queue carries alerts over, and the hour-of-day profile moves capacity between hours under a fixed daily budget, assuming, for the alert-matched profile, a daily alert cycle that carries over from validation to test. Unequal review times follow an assumed distribution. Review orders and parallel reviewers are simulated separately, with identical reviewers, and the expected-loss order assumes calibrated scores.
+- The review-capacity policy treats each hourly step as a separate review period. The first-in, first-out queue carries alerts over, and the hour-of-day profile moves capacity between hours under a fixed daily budget, assuming, for the alert-matched profile, a daily alert cycle that carries over from validation to test. Unequal review times follow an assumed distribution. Review orders and parallel reviewers are simulated separately, with identical reviewers, and the expected-loss order assumes calibrated scores. The threshold chosen together with its queue depends on an assumed cost of delay.
 - The planned audit size uses a first-order approximation and the stratum fraud rates of one pilot audit.
 - Point-in-time features require each account's earlier transactions at scoring time.
 
