@@ -221,6 +221,7 @@ EVASION_INDEX = (
     "delay",
     "hops",
     "thefts",
+    "chains",
     "test_log",
     "test_parts",
     "test_steps",

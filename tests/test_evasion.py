@@ -23,6 +23,7 @@ from fraud_detection.evaluation.evasion import (
     route_and_spread,
     route_through_mules,
     route_through_network,
+    sequence_lengths,
     share_receiving_accounts,
     split_transfers,
     spread_and_delay,
@@ -1030,6 +1031,91 @@ def test_shared_chain_needs_a_label_for_every_transfer():
         route_through_mules(df, [100, 102], 1, pd.Series({100: 100}))
 
 
+def test_parallel_chains_split_each_theft_and_merge():
+    df = _thefts(2)
+    transfers = df.index[df["type"] == "TRANSFER"]
+    perturbed = route_through_network(df, transfers, 2, 2, n_chains=2)
+    log = perturbed.log.set_axis(perturbed.source)
+    first = [mule_account(100, j) for j in (1, 2)]
+    second = [mule_account("100P1", j) for j in (1, 2)]
+    for i, theft in enumerate(transfers):
+        hops = log.loc[[theft]]
+        assert hops["nameOrig"].tolist() == [f"V{i}", *first, f"V{i}", *second]
+        assert hops["nameDest"].tolist() == [*first, "M0", *second, "M0"]
+        half = df.loc[theft, "amount"] / 2
+        assert hops["amount"].tolist() == pytest.approx([half] * 6)
+        # The victim's ledger covers the two payments one after the other
+        paid = hops[hops["nameOrig"] == f"V{i}"]
+        assert paid["oldbalanceOrg"].iloc[0] == df.loc[theft, "oldbalanceOrg"]
+        assert paid["newbalanceOrig"].iloc[1] == df.loc[theft, "newbalanceOrig"]
+        assert paid["newbalanceOrig"].iloc[0] == paid["oldbalanceOrg"].iloc[1]
+    assert sequence_lengths(perturbed).loc[transfers].tolist() == [3, 3]
+
+
+def test_hops_of_every_chain_are_spread_over_the_steps():
+    df = _thefts(3)
+    df["step"] += 5
+    transfers = df.index[df["type"] == "TRANSFER"]
+    routed = route_through_network(df, transfers, 3, 2, n_chains=3)
+    spread = spread_parts(routed, 3, first_step=1)
+    log = spread.log.assign(source=spread.source, chain=spread.chain)
+    hops = log[log["source"].isin(transfers)]
+    for (theft, _), chain in hops.groupby(["source", "chain"]):
+        end = df.loc[theft, "step"]
+        assert chain["step"].tolist() == [end - 2, end - 1, end]
+        # Every hop is sent by the account that received the one before it
+        assert (
+            chain["nameOrig"].iloc[1:].tolist() == chain["nameDest"].iloc[:-1].tolist()
+        )
+        assert chain["nameDest"].iloc[-1] == "M0"
+    assert len(hops) == 3 * 3 * 3
+
+
+def test_merging_chains_restore_fan_in_at_the_receiving_account():
+    df = _thefts(3)
+    features = load_config(REPO_ROOT / "configs" / "default.yaml").features
+    transfers = df.index[df["type"] == "TRANSFER"]
+    routed = route_through_network(df, transfers, 3, 1, n_chains=2)
+    table = build_features(routed.log, features)
+    received = table[(table["type"] == "TRANSFER") & (table["nameDest"] == "M0")]
+    senders = received.groupby("step")["dest_prior_distinct_senders"].first()
+    assert senders.tolist() == [0, 2, 2]
+
+
+def test_parallel_chains_without_hops_split_the_transfer(log):
+    transfers = log.index[(log["isFraud"] == 1) & (log["type"] == "TRANSFER")]
+    split = route_through_network(log, transfers, 1, 0, n_chains=3)
+    pd.testing.assert_frame_equal(split.log, split_transfers(log, transfers, 3).log)
+    spread = spread_parts(split, 3)
+    pd.testing.assert_series_equal(
+        spread.log["step"].sort_values(ignore_index=True),
+        split.log["step"].sort_values(ignore_index=True),
+    )
+    with pytest.raises(ValueError, match="n_chains"):
+        route_through_network(log, transfers, 1, 0, n_chains=0)
+
+
+def test_mule_network_strategy_crosses_the_chains(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    output = evasion_from_config(
+        log, config, "mule-network", (3,), steps=(1, 2), hops=(1,), chains=(1, 2)
+    )
+    table = output.table
+    assert table.index.tolist() == [
+        (3, 1, 1, 1),
+        (3, 1, 1, 2),
+        (3, 1, 2, 1),
+        (3, 1, 2, 2),
+    ]
+    assert table["events"].nunique() == 1
+    by_chains = table.groupby(level="chains").first()
+    assert by_chains.loc[2, "fraud_rows"] > by_chains.loc[1, "fraud_rows"]
+    assert by_chains.loc[2, "mule_accounts"] > by_chains.loc[1, "mule_accounts"]
+    # Truncation depends on the hops of a chain and not on the number of chains
+    assert output.truncated[(3, 1, 2, 1)] == output.truncated[(3, 1, 2, 2)]
+
+
 def test_mule_network_strategy_nests_chain_and_shared_mule(log):
     config = load_config(REPO_ROOT / "configs" / "default.yaml")
     config = replace(config, model=replace(config.model, params=PARAMS))
@@ -1037,8 +1123,9 @@ def test_mule_network_strategy_nests_chain_and_shared_mule(log):
         log, config, "mule-network", (1, 3), steps=(1, 2), hops=(0, 1)
     )
     table = output.table
-    assert table.index.names == ["thefts", "hops", "steps"]
+    assert table.index.names == ["thefts", "hops", "steps", "chains"]
     assert len(table) == 8 and set(output.truncated) == set(table.index)
+    table = table.xs(1, level="chains")
     assert table["events"].nunique() == 1
     chain = evasion_from_config(log, config, "mule-chain", (0, 1), steps=(1, 2)).table
     pd.testing.assert_frame_equal(table.loc[1][chain.columns], chain)
@@ -1058,11 +1145,21 @@ def test_cli_mule_network(tmp_path: Path) -> None:
     config.write_text(yaml.safe_dump(raw))
     out = tmp_path / "evasion"
     args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
-    grid = ["--thefts", "1", "4", "--hops", "2", "--steps", "3"]
+    grid = ["--thefts", "1", "4", "--hops", "2", "--steps", "3", "--chains", "1", "2"]
     assert cli.main(["evasion", "--strategy", "mule-network", *grid, *args]) == 0
     run = json.loads((out / "evasion_mule_network_run.json").read_text())
-    assert run["settings"] == {"thefts": [1, 4], "hops": [2], "steps": [3]}
-    assert set(run["truncated_spreads"]) == {"1,2,3", "4,2,3"}
+    assert run["settings"] == {
+        "thefts": [1, 4],
+        "hops": [2],
+        "steps": [3],
+        "chains": [1, 2],
+    }
+    assert set(run["truncated_spreads"]) == {
+        "1,2,3,1",
+        "1,2,3,2",
+        "4,2,3,1",
+        "4,2,3,2",
+    }
     section = evasion_section(out)
     assert section is not None and "### Mule network" in section
-    assert "| thefts | hops | steps |" in section
+    assert "| thefts | hops | steps | chains |" in section

@@ -108,6 +108,18 @@ Mule network
     passed on in full before the next one arrives, also when the hops of two
     thefts overlap in time.
 
+    A network can also split and merge. With :math:`r` parallel chains, every
+    theft is first split into :math:`r` equal parts as for amount splitting,
+    and part :math:`j` goes through the chain
+    :math:`I_{1,j} \to \dots \to I_{k,j}`, all of which end at :math:`M`. The
+    chains are shared by the thefts of a group, and the hops of every part are
+    placed on :math:`s` consecutive steps. Amounts are lower by a factor of
+    :math:`r` on every hop, the victim pays :math:`r` accounts instead of one,
+    and :math:`M` receives from up to :math:`r` senders, so part of the fan-in
+    is visible again where the funds leave the network. The cost to the
+    fraudster is :math:`r k` intermediate accounts per group. :math:`r = 1` is
+    the network above, and :math:`k = 0` splits the transfers within their step.
+
 Best response
     The strategies above give every fraud event the same edit, which
     describes a fraudster with a fixed strategy. A fraudster who can probe
@@ -181,10 +193,15 @@ class PerturbedLog:
     source
         Index label in the source log of every row of ``log``; parts of a
         split transfer share the label of the transfer they replace.
+    chain
+        Number of the parallel chain of every row, when a transfer was split
+        over several chains. Rows with the same source label and chain are
+        consecutive hops. ``None`` when every transfer has one chain.
     """
 
     log: pd.DataFrame
     source: pd.Index
+    chain: np.ndarray | None = None
 
 
 def unchanged(df: pd.DataFrame) -> PerturbedLog:
@@ -367,6 +384,19 @@ def route_through_mules(
     return PerturbedLog(log, source)
 
 
+def _sequences(perturbed: PerturbedLog) -> pd.api.typing.SeriesGroupBy:
+    """Rows grouped into the parts or hops that replace one transfer in order."""
+    chain = perturbed.chain
+    chain = np.zeros(len(perturbed.log), dtype="int64") if chain is None else chain
+    rows = pd.Series(np.arange(len(perturbed.log)))
+    return rows.groupby([perturbed.source.to_numpy(), chain], sort=False)
+
+
+def sequence_lengths(perturbed: PerturbedLog) -> pd.Series:
+    """Parts of each split transfer, or hops of each of its chains, by label."""
+    return _sequences(perturbed).size().groupby(level=0, sort=False).max()
+
+
 def spread_parts(
     perturbed: PerturbedLog,
     n_steps: int | pd.Series,
@@ -378,8 +408,9 @@ def spread_parts(
     Parameters
     ----------
     perturbed
-        Output of :func:`split_transfers`; rows that share a source label
-        are the parts of one transfer and are contiguous.
+        Output of :func:`split_transfers` or of a routing function; rows
+        that share a source label and a chain are the parts or hops of one
+        transfer, in order.
     n_steps
         Number of consecutive steps the parts occupy, at least 1; capped at
         the number of parts of each transfer. One value for all transfers,
@@ -398,8 +429,7 @@ def spread_parts(
         changed. The last part of every transfer keeps the original step.
     """
     log = perturbed.log
-    source = pd.Series(np.arange(len(log)), index=perturbed.source)
-    groups = source.groupby(level=0, sort=False)
+    groups = _sequences(perturbed)
     part = groups.cumcount().to_numpy()
     k = groups.transform("size").to_numpy()
     per_row = np.ones(len(log), dtype="int64")
@@ -413,7 +443,8 @@ def spread_parts(
     order = np.argsort(steps, kind="stable")
     edited = log.iloc[order].reset_index(drop=True)
     edited[time_column] = steps[order].astype(log[time_column].dtype)
-    return PerturbedLog(edited, perturbed.source[order])
+    chain = None if perturbed.chain is None else perturbed.chain[order]
+    return PerturbedLog(edited, perturbed.source[order], chain)
 
 
 def route_and_spread(
@@ -510,8 +541,9 @@ def route_through_network(
     n_hops: int,
     target: str = "isFraud",
     time_column: str = "step",
+    n_chains: int = 1,
 ) -> PerturbedLog:
-    """Route groups of thefts through one chain and one receiving account each.
+    """Route groups of thefts through shared chains to one receiving account.
 
     Parameters
     ----------
@@ -523,21 +555,27 @@ def route_through_network(
         Number of thefts :math:`q` per network, at least 1, grouped as in
         :func:`share_receiving_accounts`.
     n_hops
-        Number of intermediate accounts :math:`k` shared by the thefts of a
-        network, at least 0.
+        Number of intermediate accounts :math:`k` per chain, shared by the
+        thefts of a network, at least 0.
     target
         Binary label column.
     time_column
         Step column.
+    n_chains
+        Number of parallel chains :math:`r` of a network, at least 1. Every
+        transfer is split into as many parts, one per chain.
 
     Returns
     -------
     PerturbedLog
-        Log with :math:`k + 1` hops in place of each transfer, all in the
-        step of the transfer. The intermediate accounts are named after the
-        first theft that uses the receiving account. Pass the result to
-        :func:`spread_parts` to place the hops on consecutive steps.
+        Log with :math:`r (k + 1)` rows in place of each transfer, all in the
+        step of the transfer and ordered by chain, then hop. The intermediate
+        accounts are named after the first theft that uses the receiving
+        account. Pass the result to :func:`spread_parts` to place the hops of
+        every chain on consecutive steps.
     """
+    if n_chains < 1:
+        raise ValueError("n_chains must be at least 1.")
     shared = share_receiving_accounts(df, transfers, n_thefts, target, time_column)
     log = shared.log.set_axis(shared.source)
     selected = log.loc[log.index.isin(pd.Index(transfers))]
@@ -546,7 +584,18 @@ def route_through_network(
     group = np.arange(len(ordered)) // n_thefts
     labels = pd.Series(ordered.index, index=ordered.index)
     chains = labels.groupby([group, ordered["nameDest"].astype(str)]).transform("first")
-    return route_through_mules(log, ordered.index, n_hops, chains)
+    split = split_transfers(log, ordered.index, n_chains)
+    parts = np.flatnonzero(split.source.isin(ordered.index))
+    chain = np.zeros(len(split.log), dtype="int64")
+    chain[parts] = pd.Series(parts).groupby(split.source[parts]).cumcount()
+    names = [
+        f"{label}P{j}" if j else label
+        for label, j in zip(chains.loc[split.source[parts]], chain[parts], strict=True)
+    ]
+    routed = route_through_mules(
+        split.log, parts, n_hops, pd.Series(names, index=parts, dtype=object)
+    )
+    return PerturbedLog(routed.log, split.source[routed.source], chain[routed.source])
 
 
 def paired_cash_outs(
