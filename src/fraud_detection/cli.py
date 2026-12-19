@@ -19,6 +19,7 @@ from fraud_detection import (
     label_delay,
     report,
     retraining,
+    routing_augmentation,
     train,
     tune,
 )
@@ -102,6 +103,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evasion_augmentation.add_arguments(augmentation_parser)
     augmentation_parser.set_defaults(handler=evasion_augmentation.run_from_args)
+
+    routing_parser = commands.add_parser(
+        "routing-augmentation",
+        help="Compare training with and without copies routed through mules.",
+    )
+    routing_augmentation.add_arguments(routing_parser)
+    routing_parser.set_defaults(handler=routing_augmentation.run_from_args)
 
     response_parser = commands.add_parser(
         "iterated-response",

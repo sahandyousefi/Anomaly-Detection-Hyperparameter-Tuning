@@ -45,7 +45,7 @@ endif
 	label-delay retraining cost-weighting feedback-loop evasion evasion-window evasion-ablation \
 	evasion-augmentation \
 	evasion-combined evasion-best-response evasion-iterated evasion-mule-chain evasion-shared-mule \
-	evasion-mule-network \
+	evasion-mule-network evasion-routing \
 	evasion-grid \
 	compare-runs report \
 	score test \
@@ -156,6 +156,10 @@ evasion-grid: $(DATA_DEP)  ## Fixed and drawn training edits scored on a grid of
 	$(CLI) evasion-augmentation --config $(CONFIG) --parts 4 --steps 2 \
 		--random-parts 2 4 8 --random-steps 1 2 4 \
 		--grid-parts 1 2 4 8 --grid-steps 1 2 4 --output $(ARTIFACTS)/evasion $(DATA_ARGS)
+
+evasion-routing: $(DATA_DEP)  ## Training with copies of thefts routed through mule networks
+	$(CLI) routing-augmentation --config $(CONFIG) \
+		--output $(ARTIFACTS)/evasion $(DATA_ARGS)
 
 compare-runs:  ## Champion-challenger test of ARTIFACTS/model against model_tuned
 	@test -f $(ARTIFACTS)/model_tuned/test_scores.csv || { echo "Run make train-tuned first"; exit 1; }

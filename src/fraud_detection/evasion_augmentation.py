@@ -68,7 +68,7 @@ import argparse
 import json
 import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -78,7 +78,7 @@ import pandas as pd
 
 from fraud_detection import __version__
 from fraud_detection.config import Config, load_config, load_model_override
-from fraud_detection.data.split import StepBoundaries, time_split
+from fraud_detection.data.split import StepBoundaries, TimeSplit, time_split
 from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.augmentation import (
     augment_training_fold,
@@ -104,8 +104,9 @@ from fraud_detection.train import DEFAULT_CONFIG, load_dataset
 logger = logging.getLogger(__name__)
 
 REFERENCE = "reference"
-MODELS: tuple[str, ...] = (REFERENCE, "augmented", "augmented_weighted")
-RANDOM_MODELS: tuple[str, ...] = ("augmented_random", "augmented_random_weighted")
+FIXED_MODELS: tuple[str, str] = ("augmented", "augmented_weighted")
+MODELS: tuple[str, ...] = (REFERENCE, *FIXED_MODELS)
+RANDOM_MODELS: tuple[str, str] = ("augmented_random", "augmented_random_weighted")
 
 
 @dataclass(frozen=True)
@@ -228,89 +229,135 @@ def _compare_on_log(
     return rows
 
 
+FeatureBuilder = Callable[[pd.DataFrame], pd.DataFrame]
+
+
 @dataclass(frozen=True)
-class _FittedModels:
+class FittedModels:
+    """Reference and augmented models with what is needed to score a test log.
+
+    Attributes
+    ----------
+    table
+        Feature table of the unedited log.
+    bounds
+        Step boundaries of the folds.
+    models
+        Fitted model and validation threshold by name, the reference first.
+    copies
+        Number of training rows added for each unweighted augmented model.
+    events, event_steps
+        Event id of every row of the unedited log, and the step of each event.
+    """
+
     table: pd.DataFrame
     bounds: StepBoundaries
     models: dict[str, tuple[FraudModel, float]]
-    copies: int
-    random_copies: int
+    copies: dict[str, int]
     events: pd.Series
     event_steps: pd.Series
 
+    @property
+    def thresholds(self) -> dict[str, float]:
+        """Validation threshold of each model."""
+        return {name: threshold for name, (_, threshold) in self.models.items()}
 
-def _build(config: Config) -> Callable[[pd.DataFrame], pd.DataFrame]:
+
+def _build(config: Config) -> FeatureBuilder:
     def build(log: pd.DataFrame) -> pd.DataFrame:
         return build_features(log, config.features, config.data.time_column)
 
     return build
 
 
-def _fit_models(
-    df: pd.DataFrame, config: Config, settings: AugmentationSettings
-) -> _FittedModels:
+def fit_with_copies(
+    df: pd.DataFrame,
+    config: Config,
+    make_copies: Callable[
+        [TimeSplit, FeatureBuilder], Mapping[tuple[str, str], pd.DataFrame]
+    ],
+) -> FittedModels:
+    """Fit the reference model and one pair of models per set of copies.
+
+    Parameters
+    ----------
+    df
+        Raw transactions in PaySim layout.
+    config
+        Experiment configuration.
+    make_copies
+        Function of the unedited folds and the feature construction that
+        returns the training copies, in the layout of
+        :func:`~fraud_detection.evaluation.augmentation.evasion_copies`, keyed
+        by the names of the unweighted and the weighted model fitted on them.
+
+    Returns
+    -------
+    FittedModels
+        Each model with its own threshold on the unedited validation fold.
+    """
     seed_everything(config.seed)
     time_column = config.data.time_column
-    target = config.data.target
     features = feature_columns(config.features)
     build = _build(config)
     table = build(df)
     split = time_split(table, config.split, time_column)
-    copies = evasion_copies(
-        df,
-        split,
-        build,
-        settings.parts,
-        settings.steps,
-        settings.cap,
-        target,
-        time_column,
-        delay=settings.delay,
-    )
-    augmented = augment_training_fold(split, copies, time_column)
-    weights = copy_row_weights(split, copies)
-    models = {
-        REFERENCE: fit_on_split(split, config, features),
-        "augmented": fit_on_split(augmented, config, features),
-        "augmented_weighted": fit_on_split(augmented, config, features, weights),
-    }
-    n_random = 0
-    if settings.random_parts:
-        drawn = random_evasion_copies(
-            df,
-            split,
-            build,
-            settings.random_parts,
-            settings.random_steps or (settings.steps,),
-            config.seed,
-            settings.cap,
-            target,
-            time_column,
-            delay_choices=settings.random_delays or (settings.delay,),
-        )
-        mixed = augment_training_fold(split, drawn, time_column)
-        mixed_weights = copy_row_weights(split, drawn)
-        unweighted, weighted = RANDOM_MODELS
-        models[unweighted] = fit_on_split(mixed, config, features)
-        models[weighted] = fit_on_split(mixed, config, features, mixed_weights)
-        n_random = len(drawn)
-    events = fraud_events(df, target, time_column)
+    models = {REFERENCE: fit_on_split(split, config, features)}
+    sizes = {}
+    for (unweighted, weighted), copies in make_copies(split, build).items():
+        augmented = augment_training_fold(split, copies, time_column)
+        weights = copy_row_weights(split, copies)
+        models[unweighted] = fit_on_split(augmented, config, features)
+        models[weighted] = fit_on_split(augmented, config, features, weights)
+        sizes[unweighted] = len(copies)
+    events = fraud_events(df, config.data.target, time_column)
     fraud = events != NO_EVENT
     event_steps = df.loc[fraud, time_column].groupby(events[fraud]).min()
-    return _FittedModels(
-        table,
-        split.boundaries,
-        models,
-        len(copies),
-        n_random,
-        events,
-        event_steps,
-    )
+    return FittedModels(table, split.boundaries, models, sizes, events, event_steps)
+
+
+def _fit_models(
+    df: pd.DataFrame, config: Config, settings: AugmentationSettings
+) -> FittedModels:
+    target, time_column = config.data.target, config.data.time_column
+
+    def make_copies(
+        split: TimeSplit, build: FeatureBuilder
+    ) -> dict[tuple[str, str], pd.DataFrame]:
+        copies = {
+            FIXED_MODELS: evasion_copies(
+                df,
+                split,
+                build,
+                settings.parts,
+                settings.steps,
+                settings.cap,
+                target,
+                time_column,
+                delay=settings.delay,
+            )
+        }
+        if settings.random_parts:
+            copies[RANDOM_MODELS] = random_evasion_copies(
+                df,
+                split,
+                build,
+                settings.random_parts,
+                settings.random_steps or (settings.steps,),
+                config.seed,
+                settings.cap,
+                target,
+                time_column,
+                delay_choices=settings.random_delays or (settings.delay,),
+            )
+        return copies
+
+    return fit_with_copies(df, config, make_copies)
 
 
 def _evasion_log(
     df: pd.DataFrame,
-    fitted: _FittedModels,
+    fitted: FittedModels,
     parts: int,
     steps: int,
     cap: float | None,
@@ -334,12 +381,31 @@ def _evasion_log(
     )
 
 
-def _score_log(
+def score_test_log(
     df: pd.DataFrame,
-    fitted: _FittedModels,
+    fitted: FittedModels,
     perturbed: PerturbedLog | None,
     config: Config,
 ) -> dict[str, dict[str, float]]:
+    """Compare the fitted models on the test fold of one log.
+
+    Parameters
+    ----------
+    df
+        Unedited transactions on which the models were fitted.
+    fitted
+        Output of :func:`fit_with_copies`.
+    perturbed
+        Edited log, or ``None`` for the unedited one.
+    config
+        Experiment configuration, which sets the paired bootstrap.
+
+    Returns
+    -------
+    dict
+        Events, alerts, PR-AUC, and event recall per model, with the recall
+        difference from the reference for the augmented ones.
+    """
     time_column = config.data.time_column
     if perturbed is None:
         features_table, source = fitted.table, df.index
@@ -357,8 +423,13 @@ def _score_log(
     )
 
 
-def _thresholds(fitted: _FittedModels) -> dict[str, float]:
-    return {name: threshold for name, (_, threshold) in fitted.models.items()}
+def _output(table: pd.DataFrame, fitted: FittedModels) -> AugmentationOutput:
+    return AugmentationOutput(
+        table,
+        fitted.thresholds,
+        fitted.copies[FIXED_MODELS[0]],
+        fitted.copies.get(RANDOM_MODELS[0], 0),
+    )
 
 
 def augmentation_from_config(
@@ -400,13 +471,11 @@ def augmentation_from_config(
     )
     rows = {}
     for key, perturbed in (("clean", None), ("evasion", evasion)):
-        per_model = _score_log(df, fitted, perturbed, config)
+        per_model = score_test_log(df, fitted, perturbed, config)
         rows.update({(key, name): row for name, row in per_model.items()})
     result = pd.DataFrame.from_dict(rows, orient="index")
     result.index.names = ["test_log", "model"]
-    return AugmentationOutput(
-        result, _thresholds(fitted), fitted.copies, fitted.random_copies
-    )
+    return _output(result, fitted)
 
 
 def generalisation_grid(
@@ -451,13 +520,11 @@ def generalisation_grid(
         for s in test_steps:
             for d in test_delays:
                 perturbed = _evasion_log(df, fitted, m, s, settings.cap, config, d)
-                per_model = _score_log(df, fitted, perturbed, config)
+                per_model = score_test_log(df, fitted, perturbed, config)
                 rows.update({(m, s, d, name): row for name, row in per_model.items()})
     result = pd.DataFrame.from_dict(rows, orient="index")
     result.index.names = ["test_parts", "test_steps", "test_delay", "model"]
-    return AugmentationOutput(
-        result, _thresholds(fitted), fitted.copies, fitted.random_copies
-    )
+    return _output(result, fitted)
 
 
 def save_augmentation(

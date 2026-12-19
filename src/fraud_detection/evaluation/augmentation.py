@@ -44,6 +44,17 @@ number of transfers. A model trained on one fixed edit can learn that edit alone
 mixture of edits is a simple form of the domain randomisation of Tobin et
 al. (2017), applied to the fraud edit instead of the simulator.
 
+:func:`routed_copies` takes the copies from a laundering network instead
+(:func:`~fraud_detection.evaluation.evasion.route_through_network`). Groups of
+:math:`q` consecutive training thefts are routed through :math:`r` parallel
+chains of :math:`k` intermediate accounts to one receiving account, with the
+hops on :math:`s` steps. Every hop of a theft becomes a positive row, so a
+theft adds :math:`r (k + 1)` rows, each weighted :math:`1 / (r (k + 1))` by
+:func:`copy_row_weights`. The cash-outs that change their originating account
+are added as well, with weight 1, because they now leave an account with
+earlier inflows. The groups are formed from training thefts only, so no copy
+shares an intermediate account with an edited test log.
+
 References
 ----------
 Goodfellow, I. J., Shlens, J., and Szegedy, C. (2015). Explaining and
@@ -69,7 +80,9 @@ from fraud_detection.evaluation.evasion import (
     cash_out_delays,
     fraud_transfers_between,
     paired_cash_outs,
+    route_through_network,
     spread_and_delay,
+    spread_parts,
 )
 
 COPY_PARTS = "copy_parts"
@@ -336,6 +349,62 @@ def edit_copies(
     )
 
 
+def routed_copies(
+    df: pd.DataFrame,
+    split: TimeSplit,
+    build: Callable[[pd.DataFrame], pd.DataFrame],
+    n_thefts: int,
+    n_hops: int,
+    n_steps: int = 1,
+    n_chains: int = 1,
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> pd.DataFrame:
+    """Feature rows of the training-fold thefts routed through mule networks.
+
+    Parameters
+    ----------
+    df, split, build, target, time_column
+        As for :func:`evasion_copies`.
+    n_thefts, n_hops, n_chains
+        Thefts :math:`q` per network, intermediate accounts :math:`k` per
+        chain, and parallel chains :math:`r`, as for
+        :func:`~fraud_detection.evaluation.evasion.route_through_network`.
+    n_steps
+        Number of consecutive steps the hops of a chain occupy, at least 1.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per hop and per cash-out with a new originating account, in
+        the layout of :func:`evasion_copies`, with :math:`r (k + 1)` in
+        :data:`COPY_PARTS` for a hop and 1 for a cash-out. With
+        :math:`k = 0` and :math:`r = 1`, transfers that keep their receiving
+        account are left out, since their copy would equal the original.
+    """
+    if n_thefts == 1 and n_hops == 0 and n_chains == 1:
+        raise ValueError("The routing must change the transfers for copies to differ.")
+    transfers = _training_transfers(df, split, target, time_column)
+    bounds = split.boundaries
+    routed = spread_parts(
+        route_through_network(
+            df, transfers, n_thefts, n_hops, target, time_column, n_chains
+        ),
+        n_steps,
+        bounds.train_start,
+        time_column,
+    )
+    parts = routed.source.value_counts().reindex(routed.source).to_numpy()
+    cash_outs = paired_cash_outs(df, transfers, target, time_column)
+    edited = routed.source.isin(transfers.append(cash_outs))
+    moved = np.zeros(len(routed.log), dtype=bool)
+    for column in ("nameOrig", "nameDest"):
+        before = df[column].astype(str).reindex(routed.source).to_numpy()
+        moved |= routed.log[column].astype(str).to_numpy() != before
+    table = build(routed.log).assign(**{COPY_PARTS: parts})
+    return table.loc[edited & ((parts > 1) | moved)].reset_index(drop=True)
+
+
 def _copy_labels(split: TimeSplit, n_copies: int) -> pd.RangeIndex:
     start = int(split.train.index.max()) + 1 if len(split.train) else 0
     return pd.RangeIndex(start, start + n_copies)
@@ -413,4 +482,5 @@ __all__ = [
     "edit_copies",
     "evasion_copies",
     "random_evasion_copies",
+    "routed_copies",
 ]
