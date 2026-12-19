@@ -210,6 +210,9 @@ def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
     orders = {row["order"]: row for row in metrics["capacity"]["review_orders"]}
     assert set(orders) == {"arrival", "score", "expected_loss"}
     assert orders["arrival"]["mean_delay"] == pytest.approx(queue["mean_delay"])
+    bounds = {row["order"]: row for row in metrics["capacity"]["waiting_bounds"]}
+    assert set(bounds) == {"arrival", "max_wait_6", "max_wait_24", "expected_loss"}
+    assert bounds["expected_loss"] == orders["expected_loss"]
     # The default config draws random review times without type dependence
     times = {row["review_time"]: row for row in metrics["capacity"]["review_times"]}
     assert set(times) == {"equal", "random"}

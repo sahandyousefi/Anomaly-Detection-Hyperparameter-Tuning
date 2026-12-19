@@ -161,10 +161,22 @@ def test_review_time_settings_validated(
         config_from_dict(raw)
 
 
-@pytest.mark.parametrize("sizes", [[], [0], [2, 1.5], [True], 3])
-def test_review_team_sizes_validated(raw_config: dict, sizes: object) -> None:
+@pytest.mark.parametrize("key", ["review_team_sizes", "review_max_waits"])
+@pytest.mark.parametrize("values", [[], [-1], [2, 1.5], [True], 3])
+def test_review_integer_lists_validated(
+    raw_config: dict, key: str, values: object
+) -> None:
     raw = deepcopy(raw_config)
-    raw["evaluation"]["review_team_sizes"] = sizes
+    raw["evaluation"][key] = values
+    with pytest.raises(ConfigError, match=key):
+        config_from_dict(raw)
+
+
+def test_zero_allowed_for_waits_but_not_for_team_sizes(raw_config: dict) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"]["review_max_waits"] = [0, 6]
+    assert config_from_dict(raw).evaluation.review_max_waits == (0, 6)
+    raw["evaluation"]["review_team_sizes"] = [0]
     with pytest.raises(ConfigError, match="review_team_sizes"):
         config_from_dict(raw)
 

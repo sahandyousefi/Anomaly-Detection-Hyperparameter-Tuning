@@ -28,7 +28,8 @@ condition), the top-k-per-step alert
 cap and the first-in, first-out review queue of the test alerts in
 ``metrics.json`` (when ``evaluation.review_capacity`` is set, with the queue
 worked by arrival, by score, and by expected loss (also per unit of review
-time when ``evaluation.review_time_by_type`` is set), the flat budget compared
+time when ``evaluation.review_time_by_type`` is set, and with the maximum waits
+of ``evaluation.review_max_waits``), the flat budget compared
 with an hour-of-day profile when ``evaluation.review_capacity_profile`` is also
 set, equal review times compared with unequal ones under
 ``evaluation.review_time_by_type`` and ``evaluation.review_time_cv``, and a
@@ -94,6 +95,7 @@ from fraud_detection.evaluation.account_ranking import (
     account_ranking_report,
 )
 from fraud_detection.evaluation.audit_sampling import audit_report
+from fraud_detection.evaluation.bounded_waiting import compare_waiting_bounds
 from fraud_detection.evaluation.calibration import (
     calibration_report,
     fit_calibrator,
@@ -405,7 +407,7 @@ def _capacity_policy(
                 evaluation.review_capacity,
             )
         ),
-        "review_orders": _review_orders(
+        **_review_orders(
             split, folds, validation_scores, test_scores, threshold, config
         ),
     }
@@ -429,7 +431,7 @@ def _review_orders(
     test_scores: Any,
     threshold: float,
     config: Config,
-) -> list[dict[str, Any]]:
+) -> dict[str, list[dict[str, Any]]]:
     probability = None
     if folds.y_validation.nunique() == 2:
         calibrator = fit_calibrator(folds.y_validation, validation_scores)
@@ -441,7 +443,7 @@ def _review_orders(
             np.asarray(test_scores, dtype="float64") >= threshold,
             config.evaluation.review_time_by_type,
         )
-    table = compare_review_orders(
+    arguments = (
         folds.y_test.to_numpy(),
         test_scores,
         split.test[config.data.time_column].to_numpy(),
@@ -449,9 +451,14 @@ def _review_orders(
         threshold,
         config.evaluation.review_capacity,
         probability,
-        durations,
     )
-    return table.reset_index().to_dict("records")
+    orders = compare_review_orders(*arguments, durations)
+    tables = {"review_orders": orders.reset_index().to_dict("records")}
+    max_waits = config.evaluation.review_max_waits
+    if max_waits and probability is not None:
+        bounds = compare_waiting_bounds(*arguments, max_waits, durations)
+        tables["waiting_bounds"] = bounds.reset_index().to_dict("records")
+    return tables
 
 
 def _review_times(

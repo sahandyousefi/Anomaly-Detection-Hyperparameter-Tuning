@@ -187,6 +187,15 @@ def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) 
     report = build_report(tmp_path)
     assert "orders of the waiting alerts, with the same alerts and budget" in report
     assert "| expected_loss | 1.5 | 3 |" in report
+    assert "with a maximum wait" not in report
+    metrics["capacity"]["waiting_bounds"] = [
+        {"order": "arrival", **values},
+        {"order": "max_wait_6", **values, "mean_fraud_delay": 2.5},
+    ]
+    (tmp_path / "metrics.json").write_text(json.dumps(metrics))
+    report = build_report(tmp_path)
+    assert "by expected loss with a maximum wait" in report
+    assert "| max_wait_6 | 2.5 | 3 |" in report
     assert "unequal review times" not in report
     times = dict.fromkeys(REVIEW_TIME_ROWS, 2.0)
     bounds = [name for name in times if name.endswith(("_lower", "_upper"))]

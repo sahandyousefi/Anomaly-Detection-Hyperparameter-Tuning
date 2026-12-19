@@ -48,7 +48,8 @@ on a test fold can be lower under another order. Calibration of the score alone
 gives :math:`P(y_i = 1 \mid s_i)`, which matches the required probability only
 if the amount adds nothing to the score. A priority order also has no bound on the
 waiting time of a low-priority alert, which the maximum delay and the number
-of unreviewed frauds show.
+of unreviewed frauds show. The order of
+:mod:`fraud_detection.evaluation.bounded_waiting` adds one.
 
 References
 ----------
@@ -164,7 +165,7 @@ def compare_review_orders(
         if durations is not None:
             priorities[LOSS_RATE] = weight / np.asarray(durations, dtype=float)
     rows = {
-        name: _summary(
+        name: summarize_order(
             simulate_queue(
                 y_true,
                 scores,
@@ -179,16 +180,32 @@ def compare_review_orders(
         )
         for name, priority in priorities.items()
     }
-    table = pd.DataFrame.from_dict(rows, orient="index")
-    reference = table.loc[ARRIVAL, "fraud_amount_steps"]
-    table["exposure_vs_arrival"] = (
-        table["fraud_amount_steps"] / reference if reference > 0 else np.nan
-    )
-    table.index.name = "order"
+    table = add_relative_exposure(pd.DataFrame.from_dict(rows, orient="index"))
     return table[list(ORDER_METRICS)]
 
 
-def _summary(result: QueueResult, weight: np.ndarray | None) -> dict[str, float]:
+def add_relative_exposure(table: pd.DataFrame) -> pd.DataFrame:
+    """Append ``exposure_vs_arrival`` to a table with one row per review order."""
+    reference = table.loc[ARRIVAL, "fraud_amount_steps"]
+    ratio = table["fraud_amount_steps"] / reference if reference > 0 else np.nan
+    return table.assign(exposure_vs_arrival=ratio).rename_axis("order")
+
+
+def summarize_order(result: QueueResult, weight: np.ndarray | None) -> dict[str, float]:
+    """Queue summary with delays and expected exposure over all alerted frauds.
+
+    Parameters
+    ----------
+    result
+        Output of :func:`~fraud_detection.evaluation.review_queue.simulate_queue`.
+    weight
+        Expected loss of each row of the fold, or ``None``.
+
+    Returns
+    -------
+    dict
+        The columns of :data:`ORDER_METRICS` except ``exposure_vs_arrival``.
+    """
     alerts = result.alerts
     summary = summarize_queue(result)
     frauds = alerts[alerts["fraud"]]
@@ -209,6 +226,8 @@ __all__ = [
     "LOSS_RATE",
     "ORDER_METRICS",
     "SCORE",
+    "add_relative_exposure",
     "compare_review_orders",
     "expected_loss",
+    "summarize_order",
 ]

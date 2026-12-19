@@ -315,6 +315,8 @@ def capacity_section(capacity: dict[str, Any]) -> str:
         section += "\n" + queue_section(capacity["queue"])
     if capacity.get("review_orders"):
         section += "\n" + review_order_section(capacity["review_orders"])
+    if capacity.get("waiting_bounds"):
+        section += "\n" + waiting_bound_section(capacity["waiting_bounds"])
     if capacity.get("profiles"):
         section += "\n" + profile_section(capacity["profiles"])
     if capacity.get("review_times"):
@@ -336,6 +338,18 @@ def review_order_section(rows: list[dict[str, Any]]) -> str:
         "with unreviewed ones censored at the last step, and "
         "`exposure_vs_arrival` is the fraud amount times delay relative to the "
         "first-in, first-out order.\n\n"
+    )
+    return intro + markdown_table(table.astype(float))
+
+
+def waiting_bound_section(rows: list[dict[str, Any]]) -> str:
+    """Expected-loss order with maximum waits, between arrival and no bound."""
+    table = pd.DataFrame(rows).set_index("order")[list(REVIEW_ORDER_ROWS)]
+    intro = (
+        "Review queue by expected loss with a maximum wait. Under `max_wait_g`, "
+        "an alert whose review has not started g steps after its arrival step "
+        "goes before all others, in order of arrival. `arrival` and "
+        "`expected_loss` are the two orders without a maximum wait.\n\n"
     )
     return intro + markdown_table(table.astype(float))
 

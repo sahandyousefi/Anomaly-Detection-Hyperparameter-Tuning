@@ -77,6 +77,10 @@ evaluation:
   # server of the full rate under the review times above; null disables the
   # comparison. The sizes are assumed.
   review_team_sizes: [2, 4]
+  # Maximum waits in steps for the expected-loss review order: an alert that
+  # has waited longer goes first. null disables the comparison. The values are
+  # assumed.
+  review_max_waits: [6, 24]
   # Unflagged test rows audited at random to estimate recall without the
   # labels of the other unflagged rows; null disables the audit. The size is
   # an assumed audit budget, not a PaySim quantity.

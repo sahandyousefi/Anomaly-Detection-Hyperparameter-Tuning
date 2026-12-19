@@ -56,6 +56,11 @@ started at :math:`u` ends at :math:`u + w_i`, and its review step is the first
 :math:`\tau` with :math:`C_\tau \ge u + w_i`. Steps without capacity therefore
 take no time on the clock.
 
+A maximum wait :math:`g` bounds how long the priority can hold an alert back.
+An alert whose review has not started by the end of step :math:`a_i + g`, hence
+at clock time :math:`C_{a_i + g}`, is overdue. Overdue alerts are reviewed before
+all others, in order of arrival.
+
 With :math:`c` reviewers, each does :math:`B_\tau / c` of the work of a step, so
 the team rate is unchanged and one review takes :math:`c \, w_i` on the clock.
 The next alert goes to the first reviewer who is free, and an alert is never
@@ -182,6 +187,7 @@ def simulate_queue(
     durations: ArrayLike | None = None,
     priority: ArrayLike | None = None,
     reviewers: int = 1,
+    max_wait: int | None = None,
 ) -> QueueResult:
     """Review the alerts at or above ``threshold`` with ``capacity`` per step.
 
@@ -208,6 +214,10 @@ def simulate_queue(
         waiting alerts. The queue is first in, first out when ``None``.
     reviewers
         Number of reviewers who share the capacity of each step equally.
+    max_wait
+        Steps after its arrival step that an alert can wait for its priority.
+        Once they have passed, it is overdue and goes before all alerts that
+        are not. ``None`` sets no bound. No effect without ``priority``.
 
     Returns
     -------
@@ -226,6 +236,10 @@ def simulate_queue(
     duration = w[order]
     if isinstance(reviewers, bool) or int(reviewers) != reviewers or reviewers < 1:
         raise ValueError("reviewers must be a positive integer.")
+    if max_wait is not None and (
+        isinstance(max_wait, bool) or int(max_wait) != max_wait or max_wait < 0
+    ):
+        raise ValueError("max_wait must be a non-negative integer or None.")
     if priority is None and reviewers == 1:
         done_index, backlog_work = _serve_in_order(arrival - first, duration, available)
     else:
@@ -235,7 +249,7 @@ def simulate_queue(
             else _validate_priority(priority, len(s))[order]
         )
         done_index, backlog_work = _serve_by_priority(
-            arrival - first, duration, v, available, int(reviewers)
+            arrival - first, duration, v, available, int(reviewers), max_wait
         )
     # Index len(horizon) marks alerts still waiting after the last step
     review_step = np.r_[horizon.astype(float), np.nan][done_index]
@@ -291,11 +305,17 @@ def _serve_by_priority(
     priority: np.ndarray,
     available: np.ndarray,
     reviewers: int,
+    max_wait: int | None,
 ) -> tuple[np.ndarray, np.ndarray]:
     clock = np.cumsum(available).astype(float)
     release = np.r_[0.0, clock][arrival_index]
     occupied = reviewers * duration
-    start = _start_times(release, occupied, priority, reviewers)
+    overdue = np.full(len(arrival_index), np.inf)
+    if max_wait is not None:
+        overdue = np.r_[clock, np.inf][
+            np.minimum(arrival_index + int(max_wait), len(clock))
+        ]
+    start = _start_times(release, occupied, priority, reviewers, overdue)
     end = start + occupied
     index = np.searchsorted(clock, end - _tolerance(end), side="left")
     done_index = np.maximum(index, arrival_index)
@@ -308,24 +328,36 @@ def _serve_by_priority(
 
 
 def _start_times(
-    release: np.ndarray, occupied: np.ndarray, priority: np.ndarray, reviewers: int
+    release: np.ndarray,
+    occupied: np.ndarray,
+    priority: np.ndarray,
+    reviewers: int,
+    overdue: np.ndarray,
 ) -> np.ndarray:
-    """Clock time at which each review starts, for alerts sorted by release."""
-    start = np.empty(len(release))
+    """Clock time at which each review starts, for alerts sorted by release.
+
+    ``overdue`` holds the non-decreasing times from which an alert goes first.
+    """
+    start = np.full(len(release), np.nan)
     tolerance = _tolerance(release)
     waiting: list[tuple[float, int]] = []
     free = [0.0] * reviewers
     now = 0.0
-    entered = 0
+    entered = oldest = 0
     for _ in range(len(release)):
         # A reviewer who was idle cannot start before the waiting alerts arrived
         now = max(now, free[0])
+        while not np.isnan(start[oldest]):
+            oldest += 1
+        # The heap keeps overdue alerts that have already been taken
+        while waiting and not np.isnan(start[waiting[0][1]]):
+            heapq.heappop(waiting)
         if not waiting:
             now = max(now, release[entered])
         while entered < len(release) and release[entered] <= now + tolerance:
             heapq.heappush(waiting, (-priority[entered], entered))
             entered += 1
-        _, i = heapq.heappop(waiting)
+        i = oldest if overdue[oldest] <= now + tolerance else waiting[0][1]
         start[i] = now
         heapq.heapreplace(free, now + occupied[i])
     return start

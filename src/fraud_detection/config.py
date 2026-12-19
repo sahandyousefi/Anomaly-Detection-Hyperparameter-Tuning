@@ -151,6 +151,10 @@ class EvaluationConfig:
     :mod:`fraud_detection.evaluation.review_times`). The comparison of review
     orders uses the times of ``review_time_by_type`` when they are set (see
     :mod:`fraud_detection.evaluation.review_order`).
+    ``review_max_waits``, which also applies only when ``review_capacity`` is
+    set, lists maximum waits in steps after which an alert is reviewed ahead
+    of the expected-loss order (see
+    :mod:`fraud_detection.evaluation.bounded_waiting`).
     ``review_team_sizes``, which also applies only when ``review_capacity`` is
     set, lists numbers of reviewers who share the budget equally, compared
     with a single server of the same rate under those review times (see
@@ -177,6 +181,7 @@ class EvaluationConfig:
     review_time_cv: float | None = None
     review_time_draws: int = 200
     review_team_sizes: tuple[int, ...] | None = None
+    review_max_waits: tuple[int, ...] | None = None
     audit_sample_size: int | None = None
     audit_strata: int = 4
     audit_target_half_width: float | None = None
@@ -204,7 +209,8 @@ class EvaluationConfig:
             raise ConfigError("review_capacity must be a positive integer or null.")
         self._check_capacity_profile()
         self._check_review_times()
-        self._check_team_sizes()
+        self._check_integer_list("review_team_sizes", "positive", 1)
+        self._check_integer_list("review_max_waits", "non-negative", 0)
         if self.audit_sample_size is not None and (
             isinstance(self.audit_sample_size, bool)
             or not isinstance(self.audit_sample_size, int)
@@ -271,21 +277,20 @@ class EvaluationConfig:
         ):
             raise ConfigError("review_time_draws must be a positive integer.")
 
-    def _check_team_sizes(self) -> None:
-        sizes = self.review_team_sizes
-        if sizes is None:
+    def _check_integer_list(self, name: str, kind: str, minimum: int) -> None:
+        values = getattr(self, name)
+        if values is None:
             return
         if (
-            not isinstance(sizes, list | tuple)
-            or not sizes
+            not isinstance(values, list | tuple)
+            or not values
             or not all(
-                isinstance(n, int) and not isinstance(n, bool) and n >= 1 for n in sizes
+                isinstance(n, int) and not isinstance(n, bool) and n >= minimum
+                for n in values
             )
         ):
-            raise ConfigError(
-                "review_team_sizes must be a list of positive integers or null."
-            )
-        object.__setattr__(self, "review_team_sizes", tuple(sizes))
+            raise ConfigError(f"{name} must be a list of {kind} integers or null.")
+        object.__setattr__(self, name, tuple(values))
 
 
 def _is_positive_number(value: object) -> bool:
