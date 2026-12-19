@@ -19,7 +19,8 @@ variance follow as
 
 the same shifted form the batch code uses. The network features need the set
 of distinct senders and the inflow and transfer-inflow counts of each account,
-and the histories keep the last :math:`L` elements in a bounded deque. The
+the second-order features the set of accounts two transfers upstream of each
+account, and the histories keep the last :math:`L` elements in a bounded deque. The
 window aggregates keep, per account and role, the transfer count and amount of
 each of the last :math:`h` steps in which the account sent or received a
 transfer; older steps are dropped as the open step advances.
@@ -49,7 +50,7 @@ from fraud_detection.features.build import (
     add_transaction_features,
     feature_columns,
 )
-from fraud_detection.features.network import NETWORK_FEATURES
+from fraud_detection.features.network import NETWORK_FEATURES, SECOND_ORDER_FEATURES
 from fraud_detection.features.sequence import (
     HISTORY_SOURCE_FEATURES,
     history_column,
@@ -103,7 +104,8 @@ class AccountStateStore:
     values as ``build_features`` on the whole log, up to floating-point
     summation order. Memory grows with the number of distinct accounts and,
     for the distinct-sender feature, with the number of distinct
-    sender-receiver pairs.
+    sender-receiver pairs. The second-order group adds the number of distinct
+    pairs of accounts joined by two transfers.
     """
 
     def __init__(
@@ -115,6 +117,8 @@ class AccountStateStore:
             role: {} for role in ACCOUNT_ROLES
         }
         self.inflows: dict[str, AccountInflows] = {}
+        self.transfer_senders: dict[str, set[str]] = {}
+        self.second_order: dict[str, set[str]] = {}
         self.histories: dict[str, dict[str, deque]] = {
             role: {} for role in self.config.history_roles
         }
@@ -180,6 +184,8 @@ class AccountStateStore:
         parts = [rows, self._account_features(rows, step)]
         if self.config.network_features:
             parts.append(self._network_features(rows))
+        if self.config.second_order_network:
+            parts.append(self._second_order_features(rows))
         if self.config.window_steps > 0:
             parts.append(self._window_features(rows, step))
         result = pd.concat(parts, axis=1)
@@ -262,6 +268,8 @@ class AccountStateStore:
                 role, rows[column].astype(str).to_numpy(), amount, step
             )
         self._commit_inflows(rows)
+        if self.config.second_order_network:
+            self._commit_second_order(rows)
         if self.config.window_steps > 0:
             self._commit_windows(rows, step)
         if self.config.history_length > 0:
@@ -303,6 +311,25 @@ class AccountStateStore:
             state.count += 1
             state.transfers += int(transfer)
             state.senders.add(sender)
+
+    def _commit_second_order(self, rows: pd.DataFrame) -> None:
+        transfers = rows[rows["type"].astype(str) == "TRANSFER"]
+        hops = {
+            (sender, receiver)
+            for sender, receiver in zip(
+                transfers["nameOrig"].astype(str),
+                transfers["nameDest"].astype(str),
+                strict=True,
+            )
+            if sender != receiver
+        }
+        # Both hops of a path may fall in the step, so all first hops go in first
+        for sender, receiver in hops:
+            self.transfer_senders.setdefault(receiver, set()).add(sender)
+        for sender, receiver in hops:
+            upstream = self.transfer_senders.get(sender, set()) - {receiver}
+            if upstream:
+                self.second_order.setdefault(receiver, set()).update(upstream)
 
     def _commit_windows(self, rows: pd.DataFrame, step: int) -> None:
         transfers = rows[rows["type"].astype(str) == "TRANSFER"]
@@ -391,6 +418,16 @@ class AccountStateStore:
             index=rows.index,
         )
         return frame[list(NETWORK_FEATURES)]
+
+    def _second_order_features(self, rows: pd.DataFrame) -> pd.DataFrame:
+        columns = {
+            f"{role}_prior_second_order_senders": np.array(
+                [len(self.second_order.get(k, ())) for k in rows[column].astype(str)],
+                dtype="int32",
+            )
+            for role, column in ACCOUNT_ROLES.items()
+        }
+        return pd.DataFrame(columns, index=rows.index)[list(SECOND_ORDER_FEATURES)]
 
     def _window_features(self, rows: pd.DataFrame, step: int) -> pd.DataFrame:
         start = step - self.config.window_steps

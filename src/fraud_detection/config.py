@@ -53,6 +53,8 @@ class FeaturesConfig:
     ``network_features`` adds the point-in-time features of
     :mod:`fraud_detection.features.network`. It defaults to off so that feature
     schemas saved before the group existed keep their meaning.
+    ``second_order_network`` adds the number of accounts two transfers
+    upstream of each side of the transaction, from the same module.
     ``window_steps`` is the window :math:`h` of the transfer aggregates of
     :mod:`fraud_detection.features.window`; zero disables them.
     """
@@ -61,6 +63,7 @@ class FeaturesConfig:
     history_length: int = 0
     history_roles: tuple[str, ...] = ("orig", "dest")
     network_features: bool = False
+    second_order_network: bool = False
     window_steps: int = 0
 
     def __post_init__(self) -> None:

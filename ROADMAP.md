@@ -178,7 +178,6 @@ The intervals reported so far hold the decision threshold fixed, so they leave o
 
 Phase 19 compares review orders, team sizes, and review times one at a time, and its priority orders leave low-priority alerts waiting without a bound. The threshold is still chosen without regard to the queue it creates. The mule-network stress test uses one chain per group of thefts, shows that fan-in is invisible at the account that cashes out, and is run against models that never saw a routed theft in training. This phase combines the review decisions into one policy chosen on validation, and extends features and training to laundering networks.
 
-- [ ] Second-order network features: point-in-time number of distinct accounts two hops upstream of the originator and the destination, switched by a feature group, with leakage tests and the incremental state of the scoring service
 - [ ] Networks that split and merge: route each theft through $r$ parallel chains that end at one receiving account, as a further parameter of the `mule-network` strategy
 - [ ] Routed copies in evasion-augmented training: copies of training-fold thefts routed through chains, evaluated on a grid of $(q, k, s)$ against the unaugmented model
 - [ ] `docs/methodology.md`, model card, and README sections on the Phase 20 additions, with their assumptions
@@ -342,3 +341,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-17: Loss-rate order: with review times that depend on the transaction type, rank waiting alerts by expected loss per unit of expected review time, and compare with the expected-loss order under the same review times
 - [x] 2026-12-19: Bounded waiting: a priority order in which alerts older than $g$ steps go first, with the exposure and the maximum delay reported per $g$ between the expected-loss and the first-in, first-out order
 - [x] 2026-12-19: Threshold choice under the queue: choose the threshold on validation by misclassification cost plus a cost per amount-step of delay, with the review queue simulated at each candidate, and compare with the unconstrained threshold on the test fold
+- [x] 2026-12-19: Second-order network features: point-in-time number of distinct accounts two hops upstream of the originator and the destination, switched by a feature group, with leakage tests and the incremental state of the scoring service

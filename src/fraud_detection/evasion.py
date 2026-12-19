@@ -46,7 +46,8 @@ alone, and the unedited log in the same table.
 
 With ``--ablate``, the stress test is repeated with the full feature set and
 with each named group disabled (``balance`` for the balance residuals,
-``network`` for :mod:`fraud_detection.features.network`, ``window`` for the
+``network`` for :mod:`fraud_detection.features.network`, ``second_order`` for
+the accounts two transfers upstream in the same module, ``window`` for the
 transfer aggregates of :mod:`fraud_detection.features.window`), refitting the
 model and threshold each time, and the results are written to
 ``evasion_<strategy>_feature_ablation.csv``, ``.md``, and ``_run.json`` with
@@ -544,7 +545,7 @@ def evasion_from_config(
     return EvasionOutput(strategy, result, threshold, len(edited), truncated, cheapest)
 
 
-FEATURE_GROUPS: tuple[str, ...] = ("balance", "network", "window")
+FEATURE_GROUPS: tuple[str, ...] = ("balance", "network", "second_order", "window")
 FULL_FEATURES = "all"
 
 
@@ -562,6 +563,7 @@ def without_group(features: FeaturesConfig, group: str) -> FeaturesConfig:
     enabled = {
         "balance": features.balance_features,
         "network": features.network_features,
+        "second_order": features.second_order_network,
         "window": features.window_steps > 0,
     }
     if not enabled[group]:
@@ -570,6 +572,8 @@ def without_group(features: FeaturesConfig, group: str) -> FeaturesConfig:
         return replace(features, balance_features=False)
     if group == "network":
         return replace(features, network_features=False)
+    if group == "second_order":
+        return replace(features, second_order_network=False)
     return replace(features, window_steps=0)
 
 

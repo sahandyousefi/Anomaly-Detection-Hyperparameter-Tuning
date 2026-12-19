@@ -367,10 +367,10 @@ def feature_columns(config: FeaturesConfig | None = None) -> list[str]:
     Returns
     -------
     list of str
-        Transaction, account, and (if enabled) network, window, balance, and
-        history feature names.
+        Transaction, account, and (if enabled) network, second-order network,
+        window, balance, and history feature names.
     """
-    from fraud_detection.features.network import NETWORK_FEATURES
+    from fraud_detection.features.network import NETWORK_FEATURES, SECOND_ORDER_FEATURES
     from fraud_detection.features.sequence import history_columns
     from fraud_detection.features.window import WINDOW_FEATURES
 
@@ -378,6 +378,8 @@ def feature_columns(config: FeaturesConfig | None = None) -> list[str]:
     columns = [*TRANSACTION_FEATURES, *ACCOUNT_FEATURES]
     if config.network_features:
         columns.extend(NETWORK_FEATURES)
+    if config.second_order_network:
+        columns.extend(SECOND_ORDER_FEATURES)
     if config.window_steps > 0:
         columns.extend(WINDOW_FEATURES)
     if config.balance_features:
@@ -412,7 +414,10 @@ def build_features(
         Copy of ``df`` with the columns of :func:`feature_columns` appended.
     """
     # Imported here because the history module reuses ACCOUNT_ROLES from this one
-    from fraud_detection.features.network import add_network_features
+    from fraud_detection.features.network import (
+        add_network_features,
+        add_second_order_features,
+    )
     from fraud_detection.features.sequence import add_history_features
     from fraud_detection.features.window import add_window_features
 
@@ -420,6 +425,8 @@ def build_features(
     result = add_account_features(add_transaction_features(df), time_column)
     if config.network_features:
         result = add_network_features(result, time_column)
+    if config.second_order_network:
+        result = add_second_order_features(result, time_column)
     if config.window_steps > 0:
         result = add_window_features(result, config.window_steps, time_column)
     if config.balance_features:

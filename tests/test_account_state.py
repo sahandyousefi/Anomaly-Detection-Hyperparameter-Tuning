@@ -18,7 +18,9 @@ from fraud_detection.features.state import (
     save_state,
 )
 
-CONFIG = FeaturesConfig(history_length=3, network_features=True, window_steps=4)
+CONFIG = FeaturesConfig(
+    history_length=3, network_features=True, second_order_network=True, window_steps=4
+)
 FEATURES = feature_columns(CONFIG)
 TYPES = ("CASH_IN", "CASH_OUT", "DEBIT", "PAYMENT", "TRANSFER")
 CUSTOMERS = [f"C{i}" for i in range(4)]

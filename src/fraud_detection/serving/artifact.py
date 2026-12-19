@@ -164,10 +164,11 @@ class FeatureSchema:
             **asdict(self.feature_config),
             "history_roles": list(self.feature_config.history_roles),
         }
-        # Omitted when off, so schemas saved before the window group keep
+        # Omitted when off, so schemas saved before a group existed keep
         # their version
-        if not feature_config["window_steps"]:
-            del feature_config["window_steps"]
+        for switch in ("window_steps", "second_order_network"):
+            if not feature_config[switch]:
+                del feature_config[switch]
         return {
             "features": [asdict(spec) for spec in self.features],
             "feature_config": feature_config,

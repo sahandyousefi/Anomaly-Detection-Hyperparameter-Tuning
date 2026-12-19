@@ -17,11 +17,13 @@ data:
 # history_length > 0 appends each account's most recent earlier transactions
 # as lag columns; the GRU model requires it. network_features adds point-in-time
 # relations between accounts (distinct senders, transfer inflows).
+# second_order_network adds the number of accounts two transfers upstream.
 # window_steps > 0 adds transfer counts and sums per originator and
 # destination over that many earlier steps.
 features:
   balance_features: true
   network_features: true
+  second_order_network: false
   window_steps: 0
   history_length: 0
   history_roles: [orig, dest]

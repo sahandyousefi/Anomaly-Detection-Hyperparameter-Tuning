@@ -624,12 +624,24 @@ def test_cash_out_delays_follow_their_transfers(log):
 
 
 def test_group_settings_disable_one_group_each():
-    features = FeaturesConfig(network_features=True, window_steps=6)
-    settings = group_settings(features, ("balance", "network", "window"))
-    assert list(settings) == ["all", "no_balance", "no_network", "no_window"]
+    features = FeaturesConfig(
+        network_features=True, second_order_network=True, window_steps=6
+    )
+    settings = group_settings(
+        features, ("balance", "network", "second_order", "window")
+    )
+    assert list(settings) == [
+        "all",
+        "no_balance",
+        "no_network",
+        "no_second_order",
+        "no_window",
+    ]
     assert settings["all"] == features
     assert not settings["no_balance"].balance_features
     assert not settings["no_network"].network_features
+    assert settings["no_network"].second_order_network
+    assert not settings["no_second_order"].second_order_network
     assert settings["no_window"].window_steps == 0
     assert settings["no_window"].network_features
     with pytest.raises(ValueError, match="already disabled"):
@@ -992,6 +1004,24 @@ def test_network_fan_in_is_visible_at_the_first_account_only():
     senders = received.groupby("nameDest")["dest_prior_distinct_senders"]
     assert senders.get_group(mule_account(100, 1)).tolist() == [0, 1, 2]
     assert senders.get_group("M0").tolist() == [0, 1, 1]
+
+
+def test_second_order_features_see_the_fan_in_after_a_chain():
+    df = _thefts(3)
+    features = replace(
+        load_config(REPO_ROOT / "configs" / "default.yaml").features,
+        second_order_network=True,
+    )
+    table = build_features(_network(df, 3, 1).log, features)
+    cash_outs = table[table["type"] == "CASH_OUT"]
+    # One sender is visible at M0, but all earlier victims stand behind it
+    assert cash_outs["orig_prior_second_order_senders"].tolist() == [0, 1, 2]
+    received = table[table["nameDest"] == "M0"]
+    assert received["dest_prior_second_order_senders"].tolist() == [0, 1, 2]
+    # A longer chain moves the fan-in out of reach again
+    longer = build_features(_network(df, 3, 2).log, features)
+    cash_outs = longer[longer["type"] == "CASH_OUT"]
+    assert cash_outs["orig_prior_second_order_senders"].tolist() == [0, 1, 1]
 
 
 def test_shared_chain_needs_a_label_for_every_transfer():
