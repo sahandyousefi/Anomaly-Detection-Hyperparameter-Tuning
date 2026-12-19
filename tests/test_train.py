@@ -222,6 +222,16 @@ def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
     assert set(teams) == {1, 2, 4}
     assert teams[1]["delay_vs_single"] == 0
     assert teams[1]["mean_delay"] == pytest.approx(times["random"]["mean_delay"])
+    chosen = {
+        (row["order"], row["rule"], row["fold"]): row
+        for row in metrics["capacity"]["queue_thresholds"]
+    }
+    assert len(chosen) == 8
+    reference = chosen["arrival", "unconstrained", "test"]
+    assert reference["threshold"] == pytest.approx(result.threshold.threshold)
+    assert reference["misclassification_cost"] == pytest.approx(
+        result.test["decision_cost"]
+    )
 
     raw["evaluation"]["review_capacity_profile"] = [1.0] * 12 + [3.0] * 12
     path.write_text(yaml.safe_dump(raw))

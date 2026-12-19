@@ -81,6 +81,11 @@ evaluation:
   # has waited longer goes first. null disables the comparison. The values are
   # assumed.
   review_max_waits: [6, 24]
+  # Cost of one unit of fraud amount waiting one step, on the scale of the
+  # costs above, for a threshold chosen together with its review queue. At the
+  # assumed value, 1,000,000 waiting for 25 steps costs as much as a missed
+  # fraud. null disables the comparison.
+  review_delay_cost: 1.0e-6
   # Unflagged test rows audited at random to estimate recall without the
   # labels of the other unflagged rows; null disables the audit. The size is
   # an assumed audit budget, not a PaySim quantity.

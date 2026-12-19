@@ -144,6 +144,8 @@ def test_capacity_profile_weights_become_a_tuple(raw_config: dict) -> None:
         ("review_time_cv", 0.0),
         ("review_time_cv", True),
         ("review_time_cv", "high"),
+        ("review_delay_cost", 0.0),
+        ("review_delay_cost", -1.0),
         ("review_time_draws", 0),
         ("review_time_draws", 1.5),
         ("review_time_by_type", {}),

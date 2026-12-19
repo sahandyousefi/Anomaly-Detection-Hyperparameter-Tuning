@@ -155,6 +155,11 @@ class EvaluationConfig:
     set, lists maximum waits in steps after which an alert is reviewed ahead
     of the expected-loss order (see
     :mod:`fraud_detection.evaluation.bounded_waiting`).
+    ``review_delay_cost``, which also applies only when ``review_capacity`` is
+    set, is the cost of one unit of fraud amount that waits one step for its
+    review, on the scale of the misclassification costs. Training then
+    compares the cost-optimal threshold with one that also counts the delay
+    (see :mod:`fraud_detection.evaluation.queue_threshold`).
     ``review_team_sizes``, which also applies only when ``review_capacity`` is
     set, lists numbers of reviewers who share the budget equally, compared
     with a single server of the same rate under those review times (see
@@ -182,6 +187,7 @@ class EvaluationConfig:
     review_time_draws: int = 200
     review_team_sizes: tuple[int, ...] | None = None
     review_max_waits: tuple[int, ...] | None = None
+    review_delay_cost: float | None = None
     audit_sample_size: int | None = None
     audit_strata: int = 4
     audit_target_half_width: float | None = None
@@ -211,6 +217,10 @@ class EvaluationConfig:
         self._check_review_times()
         self._check_integer_list("review_team_sizes", "positive", 1)
         self._check_integer_list("review_max_waits", "non-negative", 0)
+        if self.review_delay_cost is not None and not _is_positive_number(
+            self.review_delay_cost
+        ):
+            raise ConfigError("review_delay_cost must be positive or null.")
         if self.audit_sample_size is not None and (
             isinstance(self.audit_sample_size, bool)
             or not isinstance(self.audit_sample_size, int)

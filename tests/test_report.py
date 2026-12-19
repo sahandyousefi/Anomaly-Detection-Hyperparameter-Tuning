@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from fraud_detection import cli
+from fraud_detection.evaluation.queue_threshold import QUEUE_COST_METRICS
 from fraud_detection.report import (
     REVIEW_ORDER_ROWS,
     REVIEW_TIME_ROWS,
@@ -217,6 +218,23 @@ def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) 
     report = build_report(tmp_path)
     assert "number of reviewers, who share the budget equally" in report
     assert "| 4 | 1 | 1 | 1 | 1 | 1 | 1 | -0.5 |" in report
+    assert "waiting for review" not in report
+    cost = dict.fromkeys(QUEUE_COST_METRICS, 2.0)
+    metrics["capacity"]["queue_thresholds"] = [
+        {"order": "arrival", "rule": "queue_aware", "fold": "test", **cost},
+        # An infinite threshold is stored as null
+        {
+            "order": "arrival",
+            "rule": "unconstrained",
+            "fold": "test",
+            **cost,
+            "threshold": None,
+        },
+    ]
+    (tmp_path / "metrics.json").write_text(json.dumps(metrics))
+    report = build_report(tmp_path)
+    assert "fraud amount waiting for review (`queue_aware`)" in report
+    assert "| arrival, queue_aware, test | 2 | 2 |" in report
 
 
 def _retraining_outputs(directory: Path) -> Path:

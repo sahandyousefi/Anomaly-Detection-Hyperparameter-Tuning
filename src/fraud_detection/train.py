@@ -32,8 +32,10 @@ time when ``evaluation.review_time_by_type`` is set, and with the maximum waits
 of ``evaluation.review_max_waits``), the flat budget compared
 with an hour-of-day profile when ``evaluation.review_capacity_profile`` is also
 set, equal review times compared with unequal ones under
-``evaluation.review_time_by_type`` and ``evaluation.review_time_cv``, and a
-single server compared with the teams of ``evaluation.review_team_sizes``), the
+``evaluation.review_time_by_type`` and ``evaluation.review_time_cv``, a
+single server compared with the teams of ``evaluation.review_team_sizes``, and
+the cost-optimal threshold compared with one that counts the review delay at
+``evaluation.review_delay_cost``), the
 label-free EM estimate of the test fraud rate next to the observed rate in
 ``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
 test cost of the fixed validation threshold against the Bayes rule adapted to
@@ -119,7 +121,17 @@ from fraud_detection.evaluation.metrics import (
 )
 from fraud_detection.evaluation.new_accounts import new_account_report
 from fraud_detection.evaluation.prior_shift import calibrated_prior_shift
-from fraud_detection.evaluation.review_order import compare_review_orders
+from fraud_detection.evaluation.queue_threshold import (
+    ReviewCosts,
+    ReviewFold,
+    compare_queue_thresholds,
+)
+from fraud_detection.evaluation.review_order import (
+    ARRIVAL,
+    EXPECTED_LOSS,
+    compare_review_orders,
+    expected_loss,
+)
 from fraud_detection.evaluation.review_queue import simulate_queue, summarize_queue
 from fraud_detection.evaluation.review_team import compare_team_sizes
 from fraud_detection.evaluation.review_times import compare_review_times, type_durations
@@ -421,7 +433,45 @@ def _capacity_policy(
         )
     if evaluation.review_team_sizes:
         policy["team_sizes"] = _team_sizes(split, folds, test_scores, threshold, config)
+    if evaluation.review_delay_cost and folds.y_validation.nunique() == 2:
+        policy["queue_thresholds"] = _queue_thresholds(
+            split, folds, validation_scores, test_scores, config
+        )
     return policy
+
+
+def _queue_thresholds(
+    split: TimeSplit,
+    folds: ModelingFolds,
+    validation_scores: Any,
+    test_scores: Any,
+    config: Config,
+) -> list[dict[str, Any]]:
+    calibrator = fit_calibrator(folds.y_validation, validation_scores)
+
+    def review_fold(rows: pd.DataFrame, y: pd.Series, scores: Any) -> ReviewFold:
+        amount = rows["amount"].to_numpy(dtype="float64")
+        weight = expected_loss(calibrator.transform(scores), amount)
+        return ReviewFold(
+            y_true=y.to_numpy(),
+            y_score=np.asarray(scores, dtype="float64"),
+            steps=rows[config.data.time_column].to_numpy(),
+            amount=amount,
+            priorities={ARRIVAL: None, EXPECTED_LOSS: weight},
+        )
+
+    evaluation = config.evaluation
+    table = compare_queue_thresholds(
+        review_fold(split.validation, folds.y_validation, validation_scores),
+        review_fold(split.test, folds.y_test, test_scores),
+        evaluation.review_capacity,
+        ReviewCosts(
+            false_positive=evaluation.cost_false_positive,
+            false_negative=evaluation.cost_false_negative,
+            amount_step=evaluation.review_delay_cost,
+        ),
+    )
+    return table.to_dict("records")
 
 
 def _review_orders(

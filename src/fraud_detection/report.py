@@ -40,6 +40,7 @@ import pandas as pd
 
 from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.account_ranking import AGGREGATIONS
+from fraud_detection.evaluation.queue_threshold import QUEUE_COST_METRICS
 from fraud_detection.evaluation.retraining import DRIFT, STATIC
 from fraud_detection.monitoring.drift import SCORE_COLUMN
 
@@ -323,6 +324,8 @@ def capacity_section(capacity: dict[str, Any]) -> str:
         section += "\n" + review_time_section(capacity["review_times"])
     if capacity.get("team_sizes"):
         section += "\n" + team_size_section(capacity["team_sizes"])
+    if capacity.get("queue_thresholds"):
+        section += "\n" + queue_threshold_section(capacity["queue_thresholds"])
     return section
 
 
@@ -376,6 +379,24 @@ def team_size_section(rows: list[dict[str, Any]]) -> str:
         "`delay_vs_single` is the difference in mean delay from the single "
         "server over all alerts, with unreviewed ones censored at the last step, "
         "and its central range over draws of the review times.\n\n"
+    )
+    return intro + markdown_table(table.astype(float))
+
+
+def queue_threshold_section(rows: list[dict[str, Any]]) -> str:
+    """Cost-optimal threshold with and without the cost of review delay."""
+    table = pd.DataFrame(rows)
+    table.insert(
+        0, "setting", table["order"] + ", " + table["rule"] + ", " + table["fold"]
+    )
+    table = table.set_index("setting")[list(QUEUE_COST_METRICS)]
+    intro = (
+        "Thresholds chosen on validation by misclassification cost alone "
+        "(`unconstrained`) and by misclassification cost plus the cost of the "
+        "fraud amount waiting for review (`queue_aware`), for the queue worked "
+        "by arrival and by expected loss. `total_cost` is the sum of both "
+        "costs. The validation rows show the fold the thresholds were fitted "
+        "on.\n\n"
     )
     return intro + markdown_table(table.astype(float))
 
