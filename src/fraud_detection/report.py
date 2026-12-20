@@ -334,6 +334,8 @@ def capacity_section(capacity: dict[str, Any]) -> str:
         section += "\n" + queue_threshold_section(capacity["queue_thresholds"])
     if capacity.get("queue_sensitivity"):
         section += "\n" + queue_sensitivity_section(capacity["queue_sensitivity"])
+    if capacity.get("joint_policy"):
+        section += "\n" + joint_policy_section(capacity["joint_policy"])
     return section
 
 
@@ -421,6 +423,40 @@ def queue_sensitivity_section(rows: list[dict[str, Any]]) -> str:
         "on test.\n\n"
     )
     return intro + markdown_table(table.astype(float))
+
+
+def joint_policy_section(joint: dict[str, Any]) -> str:
+    """Threshold, order, and maximum wait chosen together, against the reference."""
+
+    def rule(row: dict[str, Any]) -> str:
+        wait = row.get("max_wait")
+        return row["order"] + ("" if wait is None else f" (max wait {int(wait)})")
+
+    table = pd.DataFrame(
+        [{"setting": f"{r['policy']}, {r['fold']}", **r} for r in joint["policies"]]
+    ).set_index("setting")[list(QUEUE_COST_METRICS)]
+    candidates = pd.DataFrame(
+        [{"rule": rule(row), **row} for row in joint["candidates"]]
+    ).set_index("rule")[["threshold", "validation_total_cost", "test_total_cost"]]
+    chosen = next(row for row in joint["policies"] if row["policy"] == "joint")
+    difference = joint["test_difference"]
+    text = (
+        "Threshold, review order, and maximum wait chosen together on validation "
+        "(`joint`) against the cost-optimal threshold worked first in, first out "
+        f"(`reference`). The chosen order is {rule(chosen)}. On test the total "
+        f"cost changes by {_format_value(difference['estimate'])}"
+    )
+    if difference.get("n_valid"):
+        text += (
+            f", with a block bootstrap interval of "
+            f"[{_format_value(difference['lower'])}, "
+            f"{_format_value(difference['upper'])}] over blocks of 24 steps"
+        )
+    return (
+        f"{text}.\n\n{markdown_table(table.astype(float))}\n"
+        "Best threshold on validation for each order and maximum wait:\n\n"
+        f"{markdown_table(candidates.astype(float))}"
+    )
 
 
 def profile_section(profiles: list[dict[str, Any]]) -> str:

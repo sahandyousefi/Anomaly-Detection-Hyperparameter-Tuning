@@ -245,6 +245,38 @@ def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) 
     report = build_report(tmp_path)
     assert "recomputed for each budget `capacity`" in report
     assert "| arrival | 3 | 0.5 | 3 |" in report
+    assert "chosen together" not in report
+    metrics["capacity"]["joint_policy"] = {
+        "candidates": [
+            {
+                "order": "score",
+                "max_wait": 6,
+                "threshold": 0.4,
+                "validation_total_cost": 5.0,
+                "test_total_cost": 6.0,
+            }
+        ],
+        "policies": [
+            {
+                "policy": "joint",
+                "fold": "test",
+                "order": "score",
+                "max_wait": 6,
+                **cost,
+            }
+        ],
+        "test_difference": {
+            "estimate": -2.0,
+            "lower": -3.0,
+            "upper": 1.0,
+            "n_valid": 9,
+        },
+    }
+    (tmp_path / "metrics.json").write_text(json.dumps(metrics))
+    report = build_report(tmp_path)
+    assert "The chosen order is score (max wait 6)" in report
+    assert "changes by -2, with a block bootstrap interval of [-3, 1]" in report
+    assert "| score (max wait 6) | 0.4 | 5 | 6 |" in report
 
 
 def _retraining_outputs(directory: Path) -> Path:

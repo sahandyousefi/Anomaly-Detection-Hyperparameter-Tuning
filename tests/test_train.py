@@ -237,6 +237,14 @@ def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
     cell = next(row for row in grid if row["amount_step_cost"] == 1e-6)
     aware = chosen["arrival", "queue_aware", "test"]
     assert cell["test_total_cost"] == pytest.approx(aware["total_cost"])
+    joint = metrics["capacity"]["joint_policy"]
+    # Arrival order, then score and expected loss with no bound, 24, and 6 steps
+    assert len(joint["candidates"]) == 7
+    assert joint["policies"][0]["total_cost"] == pytest.approx(
+        chosen["arrival", "unconstrained", "validation"]["total_cost"]
+    )
+    # The test fold spans fewer than two days
+    assert joint["test_difference"]["n_valid"] == 0
 
     raw["evaluation"]["review_capacity_profile"] = [1.0] * 12 + [3.0] * 12
     path.write_text(yaml.safe_dump(raw))

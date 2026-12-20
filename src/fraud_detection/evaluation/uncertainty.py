@@ -39,6 +39,13 @@ The same pairing applies to a difference in recall over a fixed set of
 positives, such as fraud events, with each positive assigned to the block of
 its step.
 
+A quantity whose steps depend on each other, such as a cost that includes the
+delay of a queue, needs blocks longer than one step. The circular block
+bootstrap (Politis and Romano, 1992) draws runs of :math:`\ell` consecutive
+steps from the series wrapped around its end, so every step is drawn with the
+same probability, and joins :math:`\lceil n / \ell \rceil` of them into a series
+of the original length :math:`n`.
+
 References
 ----------
 Efron, B., and Tibshirani, R. J. (1993). *An Introduction to the Bootstrap*.
@@ -46,6 +53,10 @@ Chapman and Hall.
 
 Kunsch, H. R. (1989). The jackknife and the bootstrap for general stationary
 observations. *The Annals of Statistics*, 17(3), 1217-1241.
+
+Politis, D. N., and Romano, J. P. (1992). A circular block-resampling procedure
+for stationary data. In LePage, R., and Billard, L. (eds.), *Exploring the
+Limits of Bootstrap*. Wiley, 263-270.
 """
 
 from __future__ import annotations
@@ -436,12 +447,60 @@ def paired_recall_difference(
     return PairedDifference(interval, share)
 
 
+def circular_block_total(
+    values: ArrayLike,
+    block_length: int,
+    n_resamples: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 0,
+) -> BootstrapInterval:
+    """Sum of a step series with a circular block bootstrap interval.
+
+    Parameters
+    ----------
+    values
+        One value per consecutive step.
+    block_length
+        Number of consecutive steps drawn together.
+    n_resamples
+        Number of bootstrap replicates; zero gives the estimate alone.
+    confidence
+        Coverage of the percentile interval, in (0, 1).
+    seed
+        Seed of the resampling generator.
+
+    Returns
+    -------
+    BootstrapInterval
+        The bounds are NaN and ``n_valid`` is zero without replicates or when
+        the series is shorter than two blocks.
+    """
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be in (0, 1).")
+    if block_length < 1 or n_resamples < 0:
+        raise ValueError("block_length must be positive, n_resamples non-negative.")
+    x = np.asarray(values, dtype="float64")
+    if x.ndim != 1 or not len(x):
+        raise ValueError("values must be a non-empty one-dimensional series.")
+    n = len(x)
+    estimate = float(x.sum())
+    if n_resamples == 0 or n < 2 * block_length:
+        return _interval(estimate, np.empty(0), confidence)
+    rng = np.random.default_rng(seed)
+    n_blocks = -(-n // block_length)
+    starts = rng.integers(n, size=(n_resamples, n_blocks))
+    index = (starts[:, :, None] + np.arange(block_length)) % n
+    replicates = x[index.reshape(n_resamples, -1)[:, :n]].sum(axis=1)
+    return _interval(estimate, replicates, confidence)
+
+
 __all__ = [
     "METRICS",
     "BootstrapInterval",
     "PairedDifference",
     "block_codes",
     "bootstrap_metrics",
+    "circular_block_total",
     "paired_pr_auc_difference",
     "paired_recall_difference",
     "resample_multiplicities",

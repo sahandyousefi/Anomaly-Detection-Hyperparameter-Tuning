@@ -37,7 +37,8 @@ single server compared with the teams of ``evaluation.review_team_sizes``, and
 the cost-optimal threshold compared with one that counts the review delay at
 ``evaluation.review_delay_cost``, the latter also over the delay costs and
 budgets of ``evaluation.review_delay_cost_grid`` and
-``evaluation.review_capacity_grid``), the
+``evaluation.review_capacity_grid``, and a threshold, review order, and maximum
+wait chosen together under the same cost), the
 label-free EM estimate of the test fraud rate next to the observed rate in
 ``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
 test cost of the fixed validation threshold against the Bayes rule adapted to
@@ -116,6 +117,7 @@ from fraud_detection.evaluation.cost_curves import (
     plot_cost_curve,
 )
 from fraud_detection.evaluation.events import event_report, fraud_events
+from fraud_detection.evaluation.joint_policy import compare_joint_policy
 from fraud_detection.evaluation.metrics import (
     OperatingPoint,
     plot_precision_recall,
@@ -132,6 +134,7 @@ from fraud_detection.evaluation.queue_threshold import (
 from fraud_detection.evaluation.review_order import (
     ARRIVAL,
     EXPECTED_LOSS,
+    SCORE,
     compare_review_orders,
     expected_loss,
 )
@@ -449,7 +452,7 @@ def _queue_thresholds(
     validation_scores: Any,
     test_scores: Any,
     config: Config,
-) -> dict[str, list[dict[str, Any]]]:
+) -> dict[str, Any]:
     calibrator = fit_calibrator(folds.y_validation, validation_scores)
 
     def review_fold(rows: pd.DataFrame, y: pd.Series, scores: Any) -> ReviewFold:
@@ -485,6 +488,23 @@ def _queue_thresholds(
             costs,
         )
         tables["queue_sensitivity"] = grid.to_dict("records")
+    joint = compare_joint_policy(
+        *(
+            replace(fold, priorities={**fold.priorities, SCORE: fold.y_score})
+            for fold in (validation, test)
+        ),
+        capacity,
+        costs,
+        evaluation.review_max_waits or (),
+        n_resamples=evaluation.bootstrap_resamples,
+        confidence=evaluation.confidence_level,
+        seed=config.seed,
+    )
+    tables["joint_policy"] = {
+        "candidates": joint["candidates"].to_dict("records"),
+        "policies": joint["policies"].to_dict("records"),
+        "test_difference": joint["test_difference"],
+    }
     return tables
 
 

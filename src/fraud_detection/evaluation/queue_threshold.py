@@ -15,8 +15,9 @@ step, the threshold here minimises
 on the validation fold, with the queue simulated at each candidate.
 
 Two properties keep the search exact without simulating every distinct score.
-They hold for equal review times and for a queue order given by a fixed ranking
-of the alerts, which covers arrival order and any fixed priority.
+They hold for equal review times and for a queue order in which, at any time, the
+alerts are ranked independently of which of them are waiting. This covers arrival
+order, any fixed priority, and a fixed priority with a maximum wait.
 
 1. *Only fraud scores (and flagging nothing) need to be tried.* Take the same
    queue with one more alert. The set of waiting alerts is then, at any time,
@@ -127,6 +128,7 @@ def queue_cost_report(
     costs: ReviewCosts,
     order: str,
     summaries: dict[float, dict[str, float]] | None = None,
+    max_wait: int | None = None,
 ) -> dict[str, float]:
     """Misclassification and delay cost of a threshold on one fold.
 
@@ -145,7 +147,11 @@ def queue_cost_report(
     summaries
         Queue summaries by threshold, read and extended in place. The queue
         does not depend on the unit costs, so one dictionary can serve several
-        ``costs`` for the same fold, capacity, and order.
+        ``costs`` for the same fold, capacity, order, and maximum wait.
+    max_wait
+        Steps after which a waiting alert goes before the priority (see
+        :mod:`fraud_detection.evaluation.bounded_waiting`); ``None`` for no
+        bound.
 
     Returns
     -------
@@ -164,6 +170,7 @@ def queue_cost_report(
                 threshold,
                 capacity,
                 priority=fold.priorities[order],
+                max_wait=max_wait,
             )
         )
         if summaries is not None:
@@ -195,6 +202,7 @@ def select_queue_threshold(
     costs: ReviewCosts,
     order: str,
     summaries: dict[float, dict[str, float]] | None = None,
+    max_wait: int | None = None,
 ) -> QueueThreshold:
     """Threshold with the lowest misclassification plus delay cost.
 
@@ -208,7 +216,7 @@ def select_queue_threshold(
         Unit costs.
     order
         Key of ``fold.priorities``.
-    summaries
+    summaries, max_wait
         As in :func:`queue_cost_report`.
 
     Returns
@@ -229,7 +237,7 @@ def select_queue_threshold(
         if cost[i] > best_total:
             break
         report = queue_cost_report(
-            fold, threshold[i], capacity, costs, order, summaries
+            fold, threshold[i], capacity, costs, order, summaries, max_wait
         )
         simulations += 1
         total = report["total_cost"]

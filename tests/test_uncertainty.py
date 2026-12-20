@@ -11,6 +11,7 @@ from fraud_detection.evaluation.uncertainty import (
     METRICS,
     block_codes,
     bootstrap_metrics,
+    circular_block_total,
     paired_pr_auc_difference,
     paired_recall_difference,
     resample_multiplicities,
@@ -257,3 +258,31 @@ def test_paired_recall_difference_validates_inputs() -> None:
         paired_recall_difference([1, 0], [1, 1], [0, 1, 2])
     with pytest.raises(ValueError, match="confidence"):
         paired_recall_difference([1, 0], [1, 1], [0, 1], confidence=1.0)
+
+
+def test_circular_blocks_wrap_and_keep_the_length() -> None:
+    values = np.arange(10.0)
+    starts = np.random.default_rng(4).integers(10, size=3)
+    runs = [values[(s + np.arange(4)) % 10] for s in starts]
+    result = circular_block_total(values, 4, n_resamples=1, seed=4)
+    assert result.estimate == 45.0
+    assert result.lower == pytest.approx(np.concatenate(runs)[:10].sum())
+
+
+def test_circular_block_interval_widens_under_dependence() -> None:
+    # Runs of 10 equal values: single-step blocks understate the variance
+    values = np.repeat(np.random.default_rng(0).normal(size=60), 10)
+    single = circular_block_total(values, 1, seed=1)
+    blocks = circular_block_total(values, 30, seed=1)
+    assert single.lower <= values.sum() <= single.upper
+    assert blocks.std_error > 2 * single.std_error
+
+
+def test_circular_block_total_edge_cases() -> None:
+    # A whole-series block would give the same total in every replicate
+    assert circular_block_total(np.ones(7), 4).n_valid == 0
+    assert circular_block_total(np.ones(8), 4, n_resamples=0).n_valid == 0
+    with pytest.raises(ValueError, match="block_length"):
+        circular_block_total(np.ones(8), 0)
+    with pytest.raises(ValueError, match="one-dimensional"):
+        circular_block_total([], 1)
