@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from fraud_detection import cli
+from fraud_detection.evaluation.queue_sensitivity import SENSITIVITY_COLUMNS
 from fraud_detection.evaluation.queue_threshold import QUEUE_COST_METRICS
 from fraud_detection.report import (
     REVIEW_ORDER_ROWS,
@@ -235,6 +236,15 @@ def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) 
     report = build_report(tmp_path)
     assert "fraud amount waiting for review (`queue_aware`)" in report
     assert "| arrival, queue_aware, test | 2 | 2 |" in report
+    assert "for each budget" not in report
+    cell = dict.fromkeys(SENSITIVITY_COLUMNS, 3.0)
+    metrics["capacity"]["queue_sensitivity"] = [
+        {**cell, "order": "arrival", "amount_step_cost": 0.5}
+    ]
+    (tmp_path / "metrics.json").write_text(json.dumps(metrics))
+    report = build_report(tmp_path)
+    assert "recomputed for each budget `capacity`" in report
+    assert "| arrival | 3 | 0.5 | 3 |" in report
 
 
 def _retraining_outputs(directory: Path) -> Path:

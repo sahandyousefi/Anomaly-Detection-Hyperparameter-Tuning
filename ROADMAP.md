@@ -62,7 +62,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |                              # iterated_response.py, new_accounts.py,
 |   |                              # review_times.py, review_order.py, review_team.py,
 |   |                              # threshold_uncertainty.py, bounded_waiting.py,
-|   |                              # queue_threshold.py
+|   |                              # queue_threshold.py, queue_sensitivity.py
 |   |-- explain/                   # shap_analysis.py, local_explanations.py,
 |   |                              # reason_codes.py, importance_comparison.py,
 |   |                              # stability.py
@@ -185,7 +185,6 @@ Phase 19 compares review orders, team sizes, and review times one at a time, and
 
 Phase 20 prices the delay of the review queue at one assumed cost and chooses the threshold for a given review order, so the order, the maximum wait, and the threshold are still not chosen together, and the result has no interval. On the network side, the routing of the stress tests is fixed in advance, the parts of a split theft are equal, and the second-order features reach one intermediate account back. The ranking of receiving accounts uses the scores of received rows only, so it cannot follow funds along a chain. This phase chooses the review policy as a whole, measures its sensitivity and sampling variation, and adds features, an adversary, and a ranking that follow the flow of funds.
 
-- [ ] Sensitivity of the queue-aware threshold: grid over the cost of delay $\lambda$ and the capacity $B$, with the chosen threshold, recall, and both cost terms per cell on validation and test
 - [ ] Joint review policy: choose the threshold, the review order, and the maximum wait together on validation under the cost with delay, and compare with the threshold $t^\ast$ worked first in, first out on the test fold, with a block bootstrap interval of the difference
 - [ ] Pass-through features: point-in-time share of an account's transfer inflow of the last $h$ steps that it has sent on, and the steps since its last inflow, switched by a feature group, with leakage tests and the incremental state of the scoring service
 - [ ] Unequal parts in split networks: parts drawn from a Dirichlet distribution with a concentration parameter, as a further setting of the `mule-network` strategy, with equal parts as the limit
@@ -356,3 +355,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-19: Networks that split and merge: route each theft through $r$ parallel chains that end at one receiving account, as a further parameter of the `mule-network` strategy
 - [x] 2026-12-19: Routed copies in evasion-augmented training: copies of training-fold thefts routed through chains, evaluated on a grid of $(q, k, s)$ against the unaugmented model
 - [x] 2026-12-19: `docs/methodology.md`, model card, and README sections on the Phase 20 additions, with their assumptions
+- [x] 2026-12-20: Sensitivity of the queue-aware threshold: grid over the cost of delay $\lambda$ and the capacity $B$, with the chosen threshold, recall, and both cost terms per cell on validation and test

@@ -88,6 +88,11 @@ evaluation:
   # assumed value, 1,000,000 waiting for 25 steps costs as much as a missed
   # fraud. null disables the comparison.
   review_delay_cost: 1.0e-6
+  # Further delay costs and budgets (alerts per step) at which that threshold
+  # is recomputed, to show how far it depends on the two assumed figures. The
+  # configured values are always part of the grid; null adds no others.
+  review_delay_cost_grid: [1.0e-7, 1.0e-5]
+  review_capacity_grid: null
   # Unflagged test rows audited at random to estimate recall without the
   # labels of the other unflagged rows; null disables the audit. The size is
   # an assumed audit budget, not a PaySim quantity.

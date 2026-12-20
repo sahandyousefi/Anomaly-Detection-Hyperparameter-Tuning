@@ -232,6 +232,11 @@ def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
     assert reference["misclassification_cost"] == pytest.approx(
         result.test["decision_cost"]
     )
+    grid = metrics["capacity"]["queue_sensitivity"]
+    assert len(grid) == 2 * 3
+    cell = next(row for row in grid if row["amount_step_cost"] == 1e-6)
+    aware = chosen["arrival", "queue_aware", "test"]
+    assert cell["test_total_cost"] == pytest.approx(aware["total_cost"])
 
     raw["evaluation"]["review_capacity_profile"] = [1.0] * 12 + [3.0] * 12
     path.write_text(yaml.safe_dump(raw))

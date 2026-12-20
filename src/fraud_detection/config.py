@@ -163,6 +163,10 @@ class EvaluationConfig:
     review, on the scale of the misclassification costs. Training then
     compares the cost-optimal threshold with one that also counts the delay
     (see :mod:`fraud_detection.evaluation.queue_threshold`).
+    ``review_delay_cost_grid`` and ``review_capacity_grid``, which apply only
+    when ``review_delay_cost`` takes effect, list further delay costs and
+    budgets at which that threshold is recomputed (see
+    :mod:`fraud_detection.evaluation.queue_sensitivity`).
     ``review_team_sizes``, which also applies only when ``review_capacity`` is
     set, lists numbers of reviewers who share the budget equally, compared
     with a single server of the same rate under those review times (see
@@ -191,6 +195,8 @@ class EvaluationConfig:
     review_team_sizes: tuple[int, ...] | None = None
     review_max_waits: tuple[int, ...] | None = None
     review_delay_cost: float | None = None
+    review_delay_cost_grid: tuple[float, ...] | None = None
+    review_capacity_grid: tuple[int, ...] | None = None
     audit_sample_size: int | None = None
     audit_strata: int = 4
     audit_target_half_width: float | None = None
@@ -220,6 +226,8 @@ class EvaluationConfig:
         self._check_review_times()
         self._check_integer_list("review_team_sizes", "positive", 1)
         self._check_integer_list("review_max_waits", "non-negative", 0)
+        self._check_integer_list("review_capacity_grid", "positive", 1)
+        self._check_delay_cost_grid()
         if self.review_delay_cost is not None and not _is_positive_number(
             self.review_delay_cost
         ):
@@ -289,6 +297,20 @@ class EvaluationConfig:
             or self.review_time_draws < 1
         ):
             raise ConfigError("review_time_draws must be a positive integer.")
+
+    def _check_delay_cost_grid(self) -> None:
+        values = self.review_delay_cost_grid
+        if values is None:
+            return
+        if (
+            not isinstance(values, list | tuple)
+            or not values
+            or not all(_is_positive_number(v) for v in values)
+        ):
+            raise ConfigError(
+                "review_delay_cost_grid must be a list of positive numbers or null."
+            )
+        object.__setattr__(self, "review_delay_cost_grid", tuple(values))
 
     def _check_integer_list(self, name: str, kind: str, minimum: int) -> None:
         values = getattr(self, name)

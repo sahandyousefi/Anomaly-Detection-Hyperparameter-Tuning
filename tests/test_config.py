@@ -146,6 +146,9 @@ def test_capacity_profile_weights_become_a_tuple(raw_config: dict) -> None:
         ("review_time_cv", "high"),
         ("review_delay_cost", 0.0),
         ("review_delay_cost", -1.0),
+        ("review_delay_cost_grid", []),
+        ("review_delay_cost_grid", [1e-6, 0.0]),
+        ("review_delay_cost_grid", 1e-6),
         ("review_time_draws", 0),
         ("review_time_draws", 1.5),
         ("review_time_by_type", {}),
@@ -163,7 +166,9 @@ def test_review_time_settings_validated(
         config_from_dict(raw)
 
 
-@pytest.mark.parametrize("key", ["review_team_sizes", "review_max_waits"])
+@pytest.mark.parametrize(
+    "key", ["review_team_sizes", "review_max_waits", "review_capacity_grid"]
+)
 @pytest.mark.parametrize("values", [[], [-1], [2, 1.5], [True], 3])
 def test_review_integer_lists_validated(
     raw_config: dict, key: str, values: object

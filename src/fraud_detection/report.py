@@ -40,6 +40,7 @@ import pandas as pd
 
 from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.account_ranking import AGGREGATIONS
+from fraud_detection.evaluation.queue_sensitivity import SENSITIVITY_COLUMNS
 from fraud_detection.evaluation.queue_threshold import QUEUE_COST_METRICS
 from fraud_detection.evaluation.retraining import DRIFT, STATIC
 from fraud_detection.monitoring.drift import SCORE_COLUMN
@@ -331,6 +332,8 @@ def capacity_section(capacity: dict[str, Any]) -> str:
         section += "\n" + team_size_section(capacity["team_sizes"])
     if capacity.get("queue_thresholds"):
         section += "\n" + queue_threshold_section(capacity["queue_thresholds"])
+    if capacity.get("queue_sensitivity"):
+        section += "\n" + queue_sensitivity_section(capacity["queue_sensitivity"])
     return section
 
 
@@ -402,6 +405,20 @@ def queue_threshold_section(rows: list[dict[str, Any]]) -> str:
         "by arrival and by expected loss. `total_cost` is the sum of both "
         "costs. The validation rows show the fold the thresholds were fitted "
         "on.\n\n"
+    )
+    return intro + markdown_table(table.astype(float))
+
+
+def queue_sensitivity_section(rows: list[dict[str, Any]]) -> str:
+    """Queue-aware threshold over a grid of delay costs and review budgets."""
+    table = pd.DataFrame(rows).set_index("order")[list(SENSITIVITY_COLUMNS[1:])]
+    intro = (
+        "The `queue_aware` threshold recomputed for each budget `capacity` "
+        "(reviews per step) and delay cost `amount_step_cost`. "
+        "`change_vs_unconstrained` is the total cost minus that of the "
+        "cost-optimal threshold under the same budget and delay cost; it cannot "
+        "be positive on validation, where the threshold is fitted, but can be "
+        "on test.\n\n"
     )
     return intro + markdown_table(table.astype(float))
 

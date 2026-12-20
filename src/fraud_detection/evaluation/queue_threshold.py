@@ -112,7 +112,7 @@ class QueueThreshold:
     """Minimiser of the joint objective on one fold.
 
     ``threshold`` is ``inf`` when flagging nothing is optimal, and
-    ``simulations`` counts the candidates whose queue was simulated.
+    ``simulations`` counts the candidates whose queue was evaluated.
     """
 
     threshold: float
@@ -126,6 +126,7 @@ def queue_cost_report(
     capacity: int | ArrayLike,
     costs: ReviewCosts,
     order: str,
+    summaries: dict[float, dict[str, float]] | None = None,
 ) -> dict[str, float]:
     """Misclassification and delay cost of a threshold on one fold.
 
@@ -141,6 +142,10 @@ def queue_cost_report(
         Unit costs.
     order
         Key of ``fold.priorities``.
+    summaries
+        Queue summaries by threshold, read and extended in place. The queue
+        does not depend on the unit costs, so one dictionary can serve several
+        ``costs`` for the same fold, capacity, and order.
 
     Returns
     -------
@@ -148,17 +153,21 @@ def queue_cost_report(
         The entries of :data:`QUEUE_COST_METRICS`. ``precision`` is NaN
         without alerts and ``recall`` is NaN without frauds.
     """
-    queue = summarize_queue(
-        simulate_queue(
-            fold.y_true,
-            fold.y_score,
-            fold.steps,
-            fold.amount,
-            threshold,
-            capacity,
-            priority=fold.priorities[order],
+    queue = None if summaries is None else summaries.get(threshold)
+    if queue is None:
+        queue = summarize_queue(
+            simulate_queue(
+                fold.y_true,
+                fold.y_score,
+                fold.steps,
+                fold.amount,
+                threshold,
+                capacity,
+                priority=fold.priorities[order],
+            )
         )
-    )
+        if summaries is not None:
+            summaries[threshold] = queue
     alerts, caught = queue["alerts"], queue["frauds_alerted"]
     frauds = float(np.sum(fold.y_true))
     misclassification = costs.false_negative * (
@@ -185,6 +194,7 @@ def select_queue_threshold(
     capacity: int | ArrayLike,
     costs: ReviewCosts,
     order: str,
+    summaries: dict[float, dict[str, float]] | None = None,
 ) -> QueueThreshold:
     """Threshold with the lowest misclassification plus delay cost.
 
@@ -198,6 +208,8 @@ def select_queue_threshold(
         Unit costs.
     order
         Key of ``fold.priorities``.
+    summaries
+        As in :func:`queue_cost_report`.
 
     Returns
     -------
@@ -216,12 +228,27 @@ def select_queue_threshold(
     for i in np.lexsort((-threshold, cost)):
         if cost[i] > best_total:
             break
-        report = queue_cost_report(fold, threshold[i], capacity, costs, order)
+        report = queue_cost_report(
+            fold, threshold[i], capacity, costs, order, summaries
+        )
         simulations += 1
         total = report["total_cost"]
         if (total, -threshold[i]) < (best_total, -best_threshold):
             best_total, best_threshold = total, float(threshold[i])
     return QueueThreshold(best_threshold, best_total, simulations)
+
+
+def cost_optimal_threshold(fold: ReviewFold, costs: ReviewCosts) -> float:
+    """Threshold with the lowest misclassification cost, ignoring the queue.
+
+    Returns the highest threshold among ties, and ``inf`` when flagging nothing
+    is optimal.
+    """
+    curve = cost_curve(
+        fold.y_true, fold.y_score, costs.false_positive, costs.false_negative
+    )
+    # Thresholds decrease down the curve, so argmin keeps the highest of ties
+    return float(curve["threshold"].iloc[int(np.argmin(curve["cost"]))])
 
 
 def compare_queue_thresholds(
@@ -252,14 +279,7 @@ def compare_queue_thresholds(
     """
     if set(validation.priorities) != set(test.priorities):
         raise ValueError("Both folds must define the same review orders.")
-    curve = cost_curve(
-        validation.y_true,
-        validation.y_score,
-        costs.false_positive,
-        costs.false_negative,
-    )
-    # Thresholds decrease down the curve, so argmin keeps the highest of ties
-    unconstrained = float(curve["threshold"].iloc[int(np.argmin(curve["cost"]))])
+    unconstrained = cost_optimal_threshold(validation, costs)
     rows = []
     for order in validation.priorities:
         chosen = select_queue_threshold(validation, capacity, costs, order)
@@ -279,6 +299,7 @@ __all__ = [
     "ReviewCosts",
     "ReviewFold",
     "compare_queue_thresholds",
+    "cost_optimal_threshold",
     "queue_cost_report",
     "select_queue_threshold",
 ]

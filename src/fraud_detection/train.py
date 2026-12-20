@@ -35,7 +35,9 @@ set, equal review times compared with unequal ones under
 ``evaluation.review_time_by_type`` and ``evaluation.review_time_cv``, a
 single server compared with the teams of ``evaluation.review_team_sizes``, and
 the cost-optimal threshold compared with one that counts the review delay at
-``evaluation.review_delay_cost``), the
+``evaluation.review_delay_cost``, the latter also over the delay costs and
+budgets of ``evaluation.review_delay_cost_grid`` and
+``evaluation.review_capacity_grid``), the
 label-free EM estimate of the test fraud rate next to the observed rate in
 ``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
 test cost of the fixed validation threshold against the Bayes rule adapted to
@@ -121,6 +123,7 @@ from fraud_detection.evaluation.metrics import (
 )
 from fraud_detection.evaluation.new_accounts import new_account_report
 from fraud_detection.evaluation.prior_shift import calibrated_prior_shift
+from fraud_detection.evaluation.queue_sensitivity import queue_threshold_sensitivity
 from fraud_detection.evaluation.queue_threshold import (
     ReviewCosts,
     ReviewFold,
@@ -434,8 +437,8 @@ def _capacity_policy(
     if evaluation.review_team_sizes:
         policy["team_sizes"] = _team_sizes(split, folds, test_scores, threshold, config)
     if evaluation.review_delay_cost and folds.y_validation.nunique() == 2:
-        policy["queue_thresholds"] = _queue_thresholds(
-            split, folds, validation_scores, test_scores, config
+        policy.update(
+            _queue_thresholds(split, folds, validation_scores, test_scores, config)
         )
     return policy
 
@@ -446,7 +449,7 @@ def _queue_thresholds(
     validation_scores: Any,
     test_scores: Any,
     config: Config,
-) -> list[dict[str, Any]]:
+) -> dict[str, list[dict[str, Any]]]:
     calibrator = fit_calibrator(folds.y_validation, validation_scores)
 
     def review_fold(rows: pd.DataFrame, y: pd.Series, scores: Any) -> ReviewFold:
@@ -461,17 +464,28 @@ def _queue_thresholds(
         )
 
     evaluation = config.evaluation
-    table = compare_queue_thresholds(
-        review_fold(split.validation, folds.y_validation, validation_scores),
-        review_fold(split.test, folds.y_test, test_scores),
-        evaluation.review_capacity,
-        ReviewCosts(
-            false_positive=evaluation.cost_false_positive,
-            false_negative=evaluation.cost_false_negative,
-            amount_step=evaluation.review_delay_cost,
-        ),
+    validation = review_fold(split.validation, folds.y_validation, validation_scores)
+    test = review_fold(split.test, folds.y_test, test_scores)
+    capacity = evaluation.review_capacity
+    costs = ReviewCosts(
+        false_positive=evaluation.cost_false_positive,
+        false_negative=evaluation.cost_false_negative,
+        amount_step=evaluation.review_delay_cost,
     )
-    return table.to_dict("records")
+    table = compare_queue_thresholds(validation, test, capacity, costs)
+    tables = {"queue_thresholds": table.to_dict("records")}
+    delay_costs = evaluation.review_delay_cost_grid or ()
+    capacities = evaluation.review_capacity_grid or ()
+    if delay_costs or capacities:
+        grid = queue_threshold_sensitivity(
+            validation,
+            test,
+            [capacity, *capacities],
+            [costs.amount_step, *delay_costs],
+            costs,
+        )
+        tables["queue_sensitivity"] = grid.to_dict("records")
+    return tables
 
 
 def _review_orders(
