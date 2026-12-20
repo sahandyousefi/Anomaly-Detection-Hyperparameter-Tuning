@@ -32,6 +32,7 @@ from fraud_detection.evaluation.evasion import (
 )
 from fraud_detection.evaluation.events import NO_EVENT, event_detection, fraud_events
 from fraud_detection.evasion import (
+    FEATURE_GROUPS,
     evasion_from_config,
     feature_ablation,
     fit_on_split,
@@ -626,17 +627,19 @@ def test_cash_out_delays_follow_their_transfers(log):
 
 def test_group_settings_disable_one_group_each():
     features = FeaturesConfig(
-        network_features=True, second_order_network=True, window_steps=6
+        network_features=True,
+        second_order_network=True,
+        window_steps=6,
+        pass_through_steps=4,
     )
-    settings = group_settings(
-        features, ("balance", "network", "second_order", "window")
-    )
+    settings = group_settings(features, FEATURE_GROUPS)
     assert list(settings) == [
         "all",
         "no_balance",
         "no_network",
         "no_second_order",
         "no_window",
+        "no_pass_through",
     ]
     assert settings["all"] == features
     assert not settings["no_balance"].balance_features
@@ -645,6 +648,8 @@ def test_group_settings_disable_one_group_each():
     assert not settings["no_second_order"].second_order_network
     assert settings["no_window"].window_steps == 0
     assert settings["no_window"].network_features
+    assert settings["no_pass_through"].pass_through_steps == 0
+    assert settings["no_pass_through"].window_steps == 6
     with pytest.raises(ValueError, match="already disabled"):
         without_group(FeaturesConfig(window_steps=0), "window")
     with pytest.raises(ValueError, match="Unknown feature group"):
@@ -1023,6 +1028,18 @@ def test_second_order_features_see_the_fan_in_after_a_chain():
     longer = build_features(_network(df, 3, 2).log, features)
     cash_outs = longer[longer["type"] == "CASH_OUT"]
     assert cash_outs["orig_prior_second_order_senders"].tolist() == [0, 1, 1]
+
+
+def test_pass_through_features_mark_the_accounts_of_a_chain():
+    features = replace(
+        load_config(REPO_ROOT / "configs" / "default.yaml").features,
+        pass_through_steps=24,
+    )
+    table = build_features(_network(_thefts(3), 3, 1).log, features)
+    hop = table[table["nameOrig"] == mule_account(100, 1)]
+    # The first theft finds no history; later ones find the earlier ones sent on
+    assert hop["orig_pass_through_share"].iloc[1:].tolist() == [1.0, 1.0]
+    assert np.isnan(hop["orig_pass_through_share"].iloc[0])
 
 
 def test_shared_chain_needs_a_label_for_every_transfer():

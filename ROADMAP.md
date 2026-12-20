@@ -44,7 +44,7 @@ Anomaly-Detection-Hyperparameter-Tuning/
 |   |-- data/                      # load.py, split.py, resample.py, synthetic.py,
 |   |                              # versioning.py, cost_weights.py
 |   |-- features/                  # build.py, network.py, sequence.py, state.py,
-|   |                              # window.py
+|   |                              # window.py, pass_through.py
 |   |-- models/                    # base.py, baselines.py, gbm.py, unsupervised.py,
 |   |                              # autoencoder.py, neural.py, feedforward.py,
 |   |                              # sequence.py, hybrid.py
@@ -186,7 +186,6 @@ Phase 19 compares review orders, team sizes, and review times one at a time, and
 
 Phase 20 prices the delay of the review queue at one assumed cost and chooses the threshold for a given review order, so the order, the maximum wait, and the threshold are still not chosen together, and the result has no interval. On the network side, the routing of the stress tests is fixed in advance, the parts of a split theft are equal, and the second-order features reach one intermediate account back. The ranking of receiving accounts uses the scores of received rows only, so it cannot follow funds along a chain. This phase chooses the review policy as a whole, measures its sensitivity and sampling variation, and adds features, an adversary, and a ranking that follow the flow of funds.
 
-- [ ] Pass-through features: point-in-time share of an account's transfer inflow of the last $h$ steps that it has sent on, and the steps since its last inflow, switched by a feature group, with leakage tests and the incremental state of the scoring service
 - [ ] Unequal parts in split networks: parts drawn from a Dirichlet distribution with a concentration parameter, as a further setting of the `mule-network` strategy, with equal parts as the limit
 - [ ] Best response over routings: for each group of thefts, the cheapest routing $(k, s, r)$ in a budget that raises no alert, with the event recall under the best response against the model with and without routed copies
 - [ ] Account ranking along transfers: propagate transaction scores over the point-in-time transfer graph to accounts downstream of a flagged account, and compare the ranking with the received-row aggregations on clean and routed test logs
@@ -357,3 +356,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-19: `docs/methodology.md`, model card, and README sections on the Phase 20 additions, with their assumptions
 - [x] 2026-12-20: Sensitivity of the queue-aware threshold: grid over the cost of delay $\lambda$ and the capacity $B$, with the chosen threshold, recall, and both cost terms per cell on validation and test
 - [x] 2026-12-20: Joint review policy: choose the threshold, the review order, and the maximum wait together on validation under the cost with delay, and compare with the threshold $t^\ast$ worked first in, first out on the test fold, with a block bootstrap interval of the difference
+- [x] 2026-12-20: Pass-through features: point-in-time share of an account's transfer inflow of the last $h$ steps that it has sent on, and the steps since its last inflow, switched by a feature group, with leakage tests and the incremental state of the scoring service

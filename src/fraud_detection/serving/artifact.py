@@ -166,7 +166,7 @@ class FeatureSchema:
         }
         # Omitted when off, so schemas saved before a group existed keep
         # their version
-        for switch in ("window_steps", "second_order_network"):
+        for switch in ("window_steps", "second_order_network", "pass_through_steps"):
             if not feature_config[switch]:
                 del feature_config[switch]
         return {

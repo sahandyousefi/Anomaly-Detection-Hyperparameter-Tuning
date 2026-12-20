@@ -57,6 +57,9 @@ class FeaturesConfig:
     upstream of each side of the transaction, from the same module.
     ``window_steps`` is the window :math:`h` of the transfer aggregates of
     :mod:`fraud_detection.features.window`; zero disables them.
+    ``pass_through_steps`` is the window :math:`h` of the share of received
+    transfers that an account has sent on, see
+    :mod:`fraud_detection.features.pass_through`; zero disables the group.
     """
 
     balance_features: bool = True
@@ -65,12 +68,15 @@ class FeaturesConfig:
     network_features: bool = False
     second_order_network: bool = False
     window_steps: int = 0
+    pass_through_steps: int = 0
 
     def __post_init__(self) -> None:
         if self.history_length < 0:
             raise ConfigError("history_length must be non-negative.")
         if self.window_steps < 0:
             raise ConfigError("window_steps must be non-negative.")
+        if self.pass_through_steps < 0:
+            raise ConfigError("pass_through_steps must be non-negative.")
         unknown = set(self.history_roles) - {"orig", "dest"}
         if unknown:
             raise ConfigError(f"Unknown history roles: {sorted(unknown)}.")

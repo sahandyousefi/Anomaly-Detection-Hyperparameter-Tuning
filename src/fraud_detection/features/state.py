@@ -23,7 +23,9 @@ the second-order features the set of accounts two transfers upstream of each
 account, and the histories keep the last :math:`L` elements in a bounded deque. The
 window aggregates keep, per account and role, the transfer count and amount of
 each of the last :math:`h` steps in which the account sent or received a
-transfer; older steps are dropped as the open step advances.
+transfer; older steps are dropped as the open step advances. The pass-through
+group keeps the transfer inflow and the outflow of the last steps in the same way,
+and the step in which each account last received a transfer.
 
 Rows of one step are buffered until a later step arrives, because the batch
 features exclude same-step rows (PaySim records no order within an hour). A
@@ -51,6 +53,10 @@ from fraud_detection.features.build import (
     feature_columns,
 )
 from fraud_detection.features.network import NETWORK_FEATURES, SECOND_ORDER_FEATURES
+from fraud_detection.features.pass_through import (
+    OUTFLOW_TYPES,
+    PASS_THROUGH_FEATURES,
+)
 from fraud_detection.features.sequence import (
     HISTORY_SOURCE_FEATURES,
     history_column,
@@ -80,6 +86,8 @@ class AccountInflows:
 
 # Per account: (step, transfer count, transfer amount) of recent steps
 TransferWindow = deque[tuple[int, int, float]]
+# Per account: (step, transfer inflow, outflow) of recent steps
+FlowWindow = deque[tuple[int, float, float]]
 
 STATE_FORMAT_VERSION = 1
 
@@ -125,6 +133,8 @@ class AccountStateStore:
         self.windows: dict[str, dict[str, TransferWindow]] = {
             role: {} for role in ACCOUNT_ROLES
         }
+        self.flows: dict[str, FlowWindow] = {}
+        self.last_inflow: dict[str, int] = {}
         self.open_step: int | None = None
         self._pending: list[pd.DataFrame] = []
 
@@ -188,6 +198,8 @@ class AccountStateStore:
             parts.append(self._second_order_features(rows))
         if self.config.window_steps > 0:
             parts.append(self._window_features(rows, step))
+        if self.config.pass_through_steps > 0:
+            parts.append(self._pass_through_features(rows, step))
         result = pd.concat(parts, axis=1)
         if self.config.balance_features:
             result = add_balance_features(result)
@@ -272,6 +284,8 @@ class AccountStateStore:
             self._commit_second_order(rows)
         if self.config.window_steps > 0:
             self._commit_windows(rows, step)
+        if self.config.pass_through_steps > 0:
+            self._commit_flows(rows, step)
         if self.config.history_length > 0:
             self._commit_histories(add_transaction_features(rows), step)
 
@@ -346,12 +360,26 @@ class AccountStateStore:
                 if window is None:
                     window = table[key] = deque()
                 window.append((step, int(counts[i]), float(sums[i])))
-            for key in list(table):
-                window = table[key]
-                while window and window[0][0] < oldest:
-                    window.popleft()
-                if not window:
-                    del table[key]
+            _drop_before(table, oldest)
+
+    def _commit_flows(self, rows: pd.DataFrame, step: int) -> None:
+        types = rows["type"].astype(str)
+        sender = rows["nameOrig"].astype(str)
+        receiver = rows["nameDest"].astype(str)
+        amount = rows["amount"].astype("float64")
+        into = (types == "TRANSFER") & (sender != receiver)
+        out = types.isin(OUTFLOW_TYPES) & (sender != receiver)
+        inflow = amount[into].groupby(receiver[into]).sum().to_dict()
+        outflow = amount[out].groupby(sender[out]).sum().to_dict()
+        self.last_inflow.update(dict.fromkeys(inflow, step))
+        for key, received in inflow.items():
+            flows = self.flows.setdefault(key, deque())
+            flows.append((step, received, outflow.pop(key, 0.0)))
+        for key, sent in outflow.items():
+            # Without an earlier inflow in the window there is nothing to send on
+            if key in self.flows:
+                self.flows[key].append((step, 0.0, sent))
+        _drop_before(self.flows, step + 1 - self.config.pass_through_steps)
 
     def _commit_histories(self, rows: pd.DataFrame, step: int) -> None:
         values = rows[list(HISTORY_SOURCE_FEATURES)].to_numpy(dtype="float64")
@@ -446,6 +474,26 @@ class AccountStateStore:
             columns[f"{role}_window_transfer_sum"] = total
         return pd.DataFrame(columns, index=rows.index)[list(WINDOW_FEATURES)]
 
+    def _pass_through_features(self, rows: pd.DataFrame, step: int) -> pd.DataFrame:
+        start = step - self.config.pass_through_steps
+        columns: dict[str, np.ndarray] = {}
+        for role, column in ACCOUNT_ROLES.items():
+            share, since = (np.full(len(rows), np.nan) for _ in range(2))
+            for i, key in enumerate(rows[column].astype(str)):
+                if key not in self.last_inflow:
+                    continue
+                since[i] = step - self.last_inflow[key]
+                received = unsent = 0.0
+                for when, inflow, outflow in self.flows.get(key, ()):
+                    if when >= start:
+                        received += inflow
+                        unsent = max(unsent + inflow - outflow, 0.0)
+                if received > 0:
+                    share[i] = 1.0 - unsent / received
+            columns[f"{role}_pass_through_share"] = share
+            columns[f"{role}_steps_since_transfer_inflow"] = since
+        return pd.DataFrame(columns, index=rows.index)[list(PASS_THROUGH_FEATURES)]
+
     def _history_features(self, rows: pd.DataFrame, step: int) -> pd.DataFrame:
         length = self.config.history_length
         n_source = len(HISTORY_SOURCE_FEATURES)
@@ -470,6 +518,18 @@ class AccountStateStore:
                 )
             )
         return pd.concat(parts, axis=1)
+
+
+def _drop_before(
+    table: dict[str, TransferWindow] | dict[str, FlowWindow], oldest: int
+) -> None:
+    """Drop window entries of steps before ``oldest`` and emptied accounts."""
+    for key in list(table):
+        window = table[key]
+        while window and window[0][0] < oldest:
+            window.popleft()
+        if not window:
+            del table[key]
 
 
 def save_state(store: AccountStateStore, path: Path) -> str:

@@ -50,7 +50,8 @@ With ``--ablate``, the stress test is repeated with the full feature set and
 with each named group disabled (``balance`` for the balance residuals,
 ``network`` for :mod:`fraud_detection.features.network`, ``second_order`` for
 the accounts two transfers upstream in the same module, ``window`` for the
-transfer aggregates of :mod:`fraud_detection.features.window`), refitting the
+transfer aggregates of :mod:`fraud_detection.features.window`, and
+``pass_through`` for :mod:`fraud_detection.features.pass_through`), refitting the
 model and threshold each time, and the results are written to
 ``evasion_<strategy>_feature_ablation.csv``, ``.md``, and ``_run.json`` with
 a leading ``features`` index level. A single ``--window-steps`` value then
@@ -556,7 +557,13 @@ def evasion_from_config(
     return EvasionOutput(strategy, result, threshold, len(edited), truncated, cheapest)
 
 
-FEATURE_GROUPS: tuple[str, ...] = ("balance", "network", "second_order", "window")
+FEATURE_GROUPS: tuple[str, ...] = (
+    "balance",
+    "network",
+    "second_order",
+    "window",
+    "pass_through",
+)
 FULL_FEATURES = "all"
 
 
@@ -576,6 +583,7 @@ def without_group(features: FeaturesConfig, group: str) -> FeaturesConfig:
         "network": features.network_features,
         "second_order": features.second_order_network,
         "window": features.window_steps > 0,
+        "pass_through": features.pass_through_steps > 0,
     }
     if not enabled[group]:
         raise ValueError(f"The {group} feature group is already disabled.")
@@ -585,7 +593,9 @@ def without_group(features: FeaturesConfig, group: str) -> FeaturesConfig:
         return replace(features, network_features=False)
     if group == "second_order":
         return replace(features, second_order_network=False)
-    return replace(features, window_steps=0)
+    if group == "window":
+        return replace(features, window_steps=0)
+    return replace(features, pass_through_steps=0)
 
 
 def group_settings(

@@ -13,7 +13,11 @@ from fraud_detection.config import FeaturesConfig
 from fraud_detection.features.build import build_features, feature_columns
 
 CONFIG = FeaturesConfig(
-    history_length=2, network_features=True, second_order_network=True, window_steps=2
+    history_length=2,
+    network_features=True,
+    second_order_network=True,
+    window_steps=2,
+    pass_through_steps=2,
 )
 FEATURES = feature_columns(CONFIG)
 CUTOFF = 4

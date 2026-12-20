@@ -368,9 +368,10 @@ def feature_columns(config: FeaturesConfig | None = None) -> list[str]:
     -------
     list of str
         Transaction, account, and (if enabled) network, second-order network,
-        window, balance, and history feature names.
+        window, pass-through, balance, and history feature names.
     """
     from fraud_detection.features.network import NETWORK_FEATURES, SECOND_ORDER_FEATURES
+    from fraud_detection.features.pass_through import PASS_THROUGH_FEATURES
     from fraud_detection.features.sequence import history_columns
     from fraud_detection.features.window import WINDOW_FEATURES
 
@@ -382,6 +383,8 @@ def feature_columns(config: FeaturesConfig | None = None) -> list[str]:
         columns.extend(SECOND_ORDER_FEATURES)
     if config.window_steps > 0:
         columns.extend(WINDOW_FEATURES)
+    if config.pass_through_steps > 0:
+        columns.extend(PASS_THROUGH_FEATURES)
     if config.balance_features:
         columns.extend(BALANCE_FEATURES)
     columns.extend(history_columns(config.history_length, config.history_roles))
@@ -418,6 +421,7 @@ def build_features(
         add_network_features,
         add_second_order_features,
     )
+    from fraud_detection.features.pass_through import add_pass_through_features
     from fraud_detection.features.sequence import add_history_features
     from fraud_detection.features.window import add_window_features
 
@@ -429,6 +433,10 @@ def build_features(
         result = add_second_order_features(result, time_column)
     if config.window_steps > 0:
         result = add_window_features(result, config.window_steps, time_column)
+    if config.pass_through_steps > 0:
+        result = add_pass_through_features(
+            result, config.pass_through_steps, time_column
+        )
     if config.balance_features:
         result = add_balance_features(result)
     if config.history_length > 0:
