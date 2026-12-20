@@ -16,6 +16,7 @@ from fraud_detection.evaluation.evasion import (
     best_response_summary,
     cash_out_delays,
     delay_cash_outs,
+    dirichlet_shares,
     evaluate_with_detections,
     fraud_transfers_in,
     mule_account,
@@ -1180,3 +1181,99 @@ def test_cli_mule_network(tmp_path: Path) -> None:
     section = evasion_section(out)
     assert section is not None and "### Mule network" in section
     assert "| thefts | hops | steps | chains |" in section
+
+
+def test_unequal_parts_keep_the_amount_and_the_ledgers():
+    df = _thefts(3)
+    transfers = df.index[df["type"] == "TRANSFER"]
+    shares = np.array([[0.7, 0.2, 0.1], [0.0, 0.0, 1.0], [1 / 3, 1 / 3, 1 / 3]])
+    split = split_transfers(df, transfers, 3, shares=shares)
+    log = split.log.set_axis(split.source)
+    for theft, share in zip(transfers, shares, strict=True):
+        parts, whole = log.loc[[theft]], df.loc[theft]
+        assert parts["amount"].sum() == pytest.approx(whole["amount"])
+        assert parts["amount"].min() >= 0.01
+        np.testing.assert_allclose(parts["amount"], share * whole["amount"], atol=0.03)
+        assert parts["oldbalanceOrg"].iloc[0] == whole["oldbalanceOrg"]
+        assert parts["newbalanceOrig"].iloc[-1] == whole["newbalanceOrig"]
+        paid = parts["oldbalanceOrg"] - parts["newbalanceOrig"]
+        np.testing.assert_allclose(paid, parts["amount"], atol=0.011)
+    others = df.index.difference(transfers)
+    pd.testing.assert_frame_equal(log.loc[others], df.loc[others])
+
+
+def test_dirichlet_shares_have_the_stated_moments():
+    for r, alpha in ((2, 0.5), (4, 1.0), (4, 10.0)):
+        shares = dirichlet_shares(20_000, r, alpha, seed=1)
+        np.testing.assert_allclose(shares.sum(axis=1), 1.0)
+        variation = shares[:, 0].std() / shares[:, 0].mean()
+        assert variation == pytest.approx(np.sqrt((r - 1) / (r * alpha + 1)), rel=0.03)
+    assert dirichlet_shares(5, 3, np.inf) is None
+
+
+def test_network_with_unequal_parts(log):
+    transfers = log.index[(log["isFraud"] == 1) & (log["type"] == "TRANSFER")]
+    equal = route_through_network(log, transfers, 3, 1, n_chains=2)
+    near = route_through_network(log, transfers, 3, 1, n_chains=2, concentration=1e12)
+    skewed = route_through_network(log, transfers, 3, 1, n_chains=2, concentration=0.5)
+    np.testing.assert_allclose(near.log["amount"], equal.log["amount"], rtol=1e-4)
+    # Only amounts and balances differ; accounts, steps, and chains do not
+    for column in ("step", "type", "nameOrig", "nameDest"):
+        assert skewed.log[column].equals(equal.log[column])
+    amounts = skewed.log.assign(source=skewed.source, chain=skewed.chain)
+    amounts = amounts[amounts["source"].isin(transfers)]
+    per_hop = amounts.groupby(["source", "chain"])["amount"]
+    # A chain passes its part on unchanged, and the parts add up to the theft
+    assert (per_hop.nunique() == 1).all()
+    totals = per_hop.first().groupby(level="source").sum()
+    np.testing.assert_allclose(totals, log.loc[totals.index, "amount"], atol=0.01)
+    # The shares of a theft do not depend on the chain length
+    longer = route_through_network(log, transfers, 1, 2, n_chains=2, concentration=0.5)
+    longer = longer.log.assign(source=longer.source, chain=longer.chain)
+    longer = longer[longer["source"].isin(transfers)]
+    pd.testing.assert_series_equal(
+        longer.groupby(["source", "chain"])["amount"].first(), per_hop.first()
+    )
+
+
+def test_unequal_parts_reject_invalid_shares():
+    df = _thefts(2)
+    with pytest.raises(ValueError, match="sum to one"):
+        split_transfers(df, [100, 102], 2, shares=np.full((2, 2), 0.4))
+    with pytest.raises(ValueError, match="one row per selected"):
+        split_transfers(df, [100, 102], 2, shares=np.full((1, 2), 0.5))
+    with pytest.raises(ValueError, match="no cap"):
+        split_transfers(df, [100, 102], 2, 10.0, np.full((2, 2), 0.5))
+    with pytest.raises(ValueError, match="concentration"):
+        route_through_network(df, [100, 102], 1, 1, n_chains=2, concentration=0.0)
+
+
+def test_mule_network_strategy_crosses_the_concentrations(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    arguments = (log, config, "mule-network", (2,), None, (1,), None, (1,))
+    table = evasion_from_config(*arguments, (2,), (0.3, np.inf)).table
+    assert table.index.names[-1] == "concentration"
+    assert table.index.tolist() == [(2, 1, 1, 2, 0.3), (2, 1, 1, 2, np.inf)]
+    assert table["fraud_rows"].nunique() == 1
+    equal = evasion_from_config(*arguments, (2,)).table
+    pd.testing.assert_series_equal(
+        table.loc[(2, 1, 1, 2, np.inf)], equal.loc[(2, 1, 1, 2)], check_names=False
+    )
+
+
+def test_cli_concentration_recorded(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "20000", "--output", str(out)]
+    grid = ["--thefts", "2", "--hops", "1", "--steps", "1", "--chains", "2"]
+    grid += ["--concentration", "0.5", "inf"]
+    assert cli.main(["evasion", "--strategy", "mule-network", *grid, *args]) == 0
+    run = json.loads((out / "evasion_mule_network_run.json").read_text())
+    assert run["settings"]["concentration"] == [0.5, "inf"]
+    assert set(run["truncated_spreads"]) == {"2,1,1,2,0.5", "2,1,1,2,inf"}
+    section = evasion_section(out)
+    assert "| thefts | hops | steps | chains | concentration |" in section

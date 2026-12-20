@@ -42,9 +42,11 @@ its end, with the hops on :math:`s` steps
 has one row per :math:`(q, k, s, r)` and the account columns of ``shared-mule``,
 where the intermediate accounts count as mules. With ``--chains`` above 1 every
 theft is split over :math:`r` parallel chains of :math:`k` accounts that merge at
-the receiving account; the default is one chain. Including :math:`q = 1` and
-:math:`k = 0`, as the defaults do, gives the chain alone, the shared account
-alone, and the unedited log in the same table.
+the receiving account; the default is one chain. The parts are equal unless
+``--concentration`` draws their shares from a symmetric Dirichlet distribution,
+which adds an index level with that parameter (``inf`` for equal parts).
+Including :math:`q = 1` and :math:`k = 0`, as the defaults do, gives the chain
+alone, the shared account alone, and the unedited log in the same table.
 
 With ``--ablate``, the stress test is repeated with the full feature set and
 with each named group disabled (``balance`` for the balance residuals,
@@ -80,6 +82,8 @@ Usage::
     fraud-detection evasion --strategy shared-mule --thefts 1 2 4 8
     fraud-detection evasion --strategy mule-network --thefts 1 4 --hops 0 2 \
         --steps 1 3 --chains 1 2
+    fraud-detection evasion --strategy mule-network --thefts 4 --hops 1 \
+        --steps 1 --chains 2 4 --concentration 0.5 2 inf
 """
 
 from __future__ import annotations
@@ -166,7 +170,7 @@ DEFAULT_COMBINED_DELAYS: tuple[int, ...] = (0, 1, 6)
 DEFAULT_NETWORK_HOPS: tuple[int, ...] = (0, 2)
 DEFAULT_NETWORK_CHAINS: tuple[int, ...] = (1,)
 
-Setting = int | tuple[int, ...]
+Setting = int | tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -329,22 +333,35 @@ def _network_logs(
     hops: tuple[int, ...],
     steps: tuple[int, ...],
     chains: tuple[int, ...],
+    concentrations: tuple[float, ...] | None,
     first_step: int,
     config: Config,
 ) -> tuple[dict[Setting, PerturbedLog], dict[Setting, int]]:
     time_column = config.data.time_column
     logs: dict[Setting, PerturbedLog] = {}
     truncated: dict[Setting, int] = {}
-    for q, k, r in product(thefts, hops, chains):
+    for q, k, r, alpha in product(thefts, hops, chains, concentrations or (math.inf,)):
         routed = route_through_network(
-            df, transfers, q, k, config.data.target, time_column, r
+            df,
+            transfers,
+            q,
+            k,
+            config.data.target,
+            time_column,
+            r,
+            alpha,
+            config.seed,
         )
         for s in steps:
-            logs[(q, k, s, r)] = spread_parts(routed, s, first_step, time_column)
-            truncated[(q, k, s, r)] = _spread_truncations(
+            key = (q, k, s, r) if concentrations is None else (q, k, s, r, alpha)
+            logs[key] = spread_parts(routed, s, first_step, time_column)
+            truncated[key] = _spread_truncations(
                 df, routed, transfers, s, first_step, time_column
             )
-    order = list(product(thefts, hops, steps, chains))
+    axes = [thefts, hops, steps, chains]
+    if concentrations is not None:
+        axes.append(concentrations)
+    order = list(product(*axes))
     return {key: logs[key] for key in order}, {key: truncated[key] for key in order}
 
 
@@ -431,6 +448,7 @@ def evasion_from_config(
     delays: tuple[int, ...] | None = None,
     hops: tuple[int, ...] | None = None,
     chains: tuple[int, ...] | None = None,
+    concentrations: tuple[float, ...] | None = None,
 ) -> EvasionOutput:
     """Fit the detector and score the test fold under one evasion strategy.
 
@@ -468,6 +486,11 @@ def evasion_from_config(
     chains
         Numbers of parallel chains of ``mule-network``, crossed with the
         other settings. Defaults to :data:`DEFAULT_NETWORK_CHAINS`.
+    concentrations
+        Dirichlet concentrations of the shares of the parts of
+        ``mule-network``, crossed with the other settings as a further index
+        level ``concentration``; ``math.inf`` stands for equal parts. All
+        parts are equal, without the level, when ``None``.
 
     Returns
     -------
@@ -510,7 +533,15 @@ def evasion_from_config(
     elif strategy == "mule-network":
         edited = transfers.append(paired_cash_outs(df, transfers, target, time_column))
         logs, truncated = _network_logs(
-            df, transfers, values, hops, steps, chains, bounds.test_start, config
+            df,
+            transfers,
+            values,
+            hops,
+            steps,
+            chains,
+            concentrations,
+            bounds.test_start,
+            config,
         )
     elif strategy == "spread-splitting":
         edited = transfers
@@ -546,6 +577,8 @@ def evasion_from_config(
         extra,
     )
     names = STRATEGIES[strategy]
+    if strategy == "mule-network" and concentrations is not None:
+        names = (*names, "concentration")
     if len(names) > 1:
         result.index = pd.MultiIndex.from_tuples(result.index, names=names)
     else:
@@ -629,12 +662,13 @@ def feature_ablation(
     delays: tuple[int, ...] | None = None,
     hops: tuple[int, ...] | None = None,
     chains: tuple[int, ...] | None = None,
+    concentrations: tuple[float, ...] | None = None,
 ) -> pd.DataFrame:
     """Repeat one stress test under several feature sets, refitting each time.
 
     Parameters
     ----------
-    df, config, strategy, values, cap, steps, delays, hops, chains
+    df, config, strategy, values, cap, steps, delays, hops, chains, concentrations
         As for :func:`evasion_from_config`.
     settings
         Feature switches keyed by setting label, one refit of the model and
@@ -664,6 +698,7 @@ def feature_ablation(
             delays,
             hops,
             chains,
+            concentrations,
         )
         tables[key] = output.table.assign(
             n_features=len(feature_columns(features)), threshold=output.threshold
@@ -682,6 +717,7 @@ def window_ablation(
     delays: tuple[int, ...] | None = None,
     hops: tuple[int, ...] | None = None,
     chains: tuple[int, ...] | None = None,
+    concentrations: tuple[float, ...] | None = None,
 ) -> pd.DataFrame:
     """Repeat one stress test per window length of the transfer aggregates.
 
@@ -690,7 +726,7 @@ def window_ablation(
 
     Parameters
     ----------
-    df, config, strategy, values, cap, steps, delays, hops, chains
+    df, config, strategy, values, cap, steps, delays, hops, chains, concentrations
         As for :func:`evasion_from_config`.
     windows
         Window lengths :math:`h`, one refit each; 0 disables the group.
@@ -716,6 +752,7 @@ def window_ablation(
         delays,
         hops,
         chains,
+        concentrations,
     )
 
 
@@ -913,6 +950,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         f" (default: {list(DEFAULT_NETWORK_CHAINS)}).",
     )
     parser.add_argument(
+        "--concentration",
+        type=float,
+        nargs="+",
+        default=None,
+        metavar="ALPHA",
+        help="Dirichlet concentrations of the shares of a theft sent through each"
+        " chain, for mule-network; inf for equal parts (default: equal parts only).",
+    )
+    parser.add_argument(
         "--thefts",
         type=int,
         nargs="+",
@@ -981,6 +1027,12 @@ def _settings(args: argparse.Namespace) -> dict[str, Any]:
     if args.strategy == "mule-network":
         chains = DEFAULT_NETWORK_CHAINS if args.chains is None else args.chains
         settings["chains"] = list(chains)
+        if args.concentration is not None:
+            # JSON has no infinity
+            settings["concentration"] = [
+                alpha if math.isfinite(alpha) else str(alpha)
+                for alpha in args.concentration
+            ]
     if args.strategy in _GRID_STRATEGIES:
         delays = DEFAULT_COMBINED_DELAYS if args.delays is None else args.delays
         settings["delay"] = list(delays)
@@ -1008,7 +1060,7 @@ def _run_group_ablation(
     config: Config,
     args: argparse.Namespace,
     settings: dict[str, Any],
-    grid: tuple[tuple[int, ...] | None, ...],
+    grid: tuple[tuple[float, ...] | None, ...],
     target: Path,
 ) -> None:
     if args.window_steps is not None:
@@ -1019,7 +1071,7 @@ def _run_group_ablation(
         settings["window_steps"] = args.window_steps[0]
     groups = tuple(args.ablate)
     feature_sets = group_settings(config.features, groups)
-    values, steps, delays, hops, chains = grid
+    values, steps, delays, hops, chains, concentrations = grid
     table = feature_ablation(
         df,
         config,
@@ -1032,6 +1084,7 @@ def _run_group_ablation(
         delays,
         hops,
         chains,
+        concentrations,
     )
     settings["ablate"] = list(groups)
     paths = save_ablation(
@@ -1061,13 +1114,15 @@ def run_from_args(args: argparse.Namespace) -> int:
     delays = None
     if args.strategy in _GRID_STRATEGIES:
         delays = tuple(settings["delay"])
-    hops = chains = None
+    hops = chains = concentrations = None
     if args.strategy == "mule-network":
         hops, chains = tuple(settings["hops"]), tuple(settings["chains"])
+        if args.concentration is not None:
+            concentrations = tuple(args.concentration)
     target = args.output or config.paths.artifacts / "evasion"
     synthetic = args.synthetic_rows is not None
     if args.ablate is not None:
-        grid = (values, steps, delays, hops, chains)
+        grid = (values, steps, delays, hops, chains, concentrations)
         _run_group_ablation(df, config, args, settings, grid, target)
         return 0
     if args.window_steps is not None:
@@ -1083,6 +1138,7 @@ def run_from_args(args: argparse.Namespace) -> int:
             delays,
             hops,
             chains,
+            concentrations,
         )
         settings["window_steps"] = list(windows)
         paths = save_window_ablation(
@@ -1091,7 +1147,16 @@ def run_from_args(args: argparse.Namespace) -> int:
         _log_ablation(table, paths["markdown"])
         return 0
     output = evasion_from_config(
-        df, config, args.strategy, values, args.cap, steps, delays, hops, chains
+        df,
+        config,
+        args.strategy,
+        values,
+        args.cap,
+        steps,
+        delays,
+        hops,
+        chains,
+        concentrations,
     )
     paths = save_evasion(output, config, target, settings, synthetic)
     if output.cheapest is not None:
@@ -1107,6 +1172,7 @@ def run_from_args(args: argparse.Namespace) -> int:
         )
         return 0
     recall = output.table["event_recall"]
+    names = output.table.index.names
     logger.info(
         "Event recall at threshold %.4g: %s; table in %s",
         output.threshold,

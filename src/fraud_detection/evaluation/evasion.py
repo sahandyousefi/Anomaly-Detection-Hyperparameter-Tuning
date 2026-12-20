@@ -120,6 +120,15 @@ Mule network
     fraudster is :math:`r k` intermediate accounts per group. :math:`r = 1` is
     the network above, and :math:`k = 0` splits the transfers within their step.
 
+    Equal parts are themselves a pattern: the first hops of a theft carry the
+    same amount. The parts can instead follow shares :math:`(p_1, \dots, p_r)`
+    drawn per theft from a symmetric Dirichlet distribution with concentration
+    :math:`\alpha`. Each share has mean :math:`1 / r` and coefficient of
+    variation :math:`\sqrt{(r - 1) / (r \alpha + 1)}`, so equal parts are the
+    limit :math:`\alpha \to \infty`, :math:`\alpha = 1` is uniform over all
+    splits, and for small :math:`\alpha` one chain carries almost the whole
+    amount and the others serve as decoys. Every part is at least 0.01.
+
 Best response
     The strategies above give every fraud event the same edit, which
     describes a fraudster with a fixed strategy. A fraudster who can probe
@@ -243,6 +252,7 @@ def split_transfers(
     rows: pd.Index | Sequence[Any],
     n_parts: int | pd.Series,
     cap: float | None = None,
+    shares: np.ndarray | None = None,
 ) -> PerturbedLog:
     """Replace each selected transfer by several smaller transfers.
 
@@ -258,6 +268,10 @@ def split_transfers(
     cap
         Largest amount of a part. When given, a transfer is split into as
         many parts as needed to respect it, and at least ``n_parts``.
+    shares
+        Share of the amount in each part, with one row per selected transfer
+        in log order, ``n_parts`` columns, and rows that sum to one. The parts
+        are equal when ``None``. Cannot be combined with ``cap``.
 
     Returns
     -------
@@ -287,6 +301,12 @@ def split_transfers(
     base = np.floor(total / k * 100) / 100
     piece = np.where(part == k - 1, np.round(total - base * (k - 1), 2), base)
     before = base * part
+    if shares is not None:
+        if cap is not None or (minimum != np.shape(shares)[-1]).any():
+            raise ValueError("shares need one column per part and no cap.")
+        cuts = _cut_points(amounts[selected], np.asarray(shares, dtype="float64"))
+        before[selected[take]] = cuts[:, :-1].ravel()
+        piece[selected[take]] = np.round(np.diff(cuts, axis=1), 2).ravel()
     with np.errstate(divide="ignore", invalid="ignore"):
         share_before = np.where(total > 0, before / total, part / k)
         share_after = np.where(total > 0, (before + piece) / total, (part + 1) / k)
@@ -299,6 +319,50 @@ def split_transfers(
         log.loc[edited, old] = np.round(start + change * share_before, 2)[edited]
         log.loc[edited, new] = np.round(start + change * share_after, 2)[edited]
     return PerturbedLog(log, source)
+
+
+def _cut_points(amounts: np.ndarray, shares: np.ndarray) -> np.ndarray:
+    """Cumulative amounts, from zero to the total, of parts with given shares."""
+    if len(shares) != len(amounts):
+        raise ValueError("shares need one row per selected transfer.")
+    if (shares < 0).any() or not np.allclose(shares.sum(axis=1), 1.0):
+        raise ValueError("shares must be non-negative and sum to one per transfer.")
+    n_parts = shares.shape[1]
+    # One cent per part is set aside, so that no part is empty
+    floor = np.minimum(0.01, amounts / n_parts)[:, None] * np.arange(n_parts + 1)
+    free = (amounts - floor[:, -1])[:, None]
+    inner = np.cumsum(shares, axis=1)[:, :-1] * free
+    cuts = np.round(np.c_[np.zeros(len(amounts)), inner, free] + floor, 2)
+    cuts[:, -1] = amounts
+    return cuts
+
+
+def dirichlet_shares(
+    n_transfers: int, n_parts: int, concentration: float, seed: int = 0
+) -> np.ndarray | None:
+    """Random shares of the parts of each transfer, for :func:`split_transfers`.
+
+    Parameters
+    ----------
+    n_transfers, n_parts
+        Shape of the result.
+    concentration
+        Parameter of the symmetric Dirichlet distribution, positive. Infinity
+        stands for equal parts.
+    seed
+        Seed of the generator.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        One row of shares per transfer, or ``None`` for equal parts.
+    """
+    if not concentration > 0:
+        raise ValueError("concentration must be positive.")
+    if np.isinf(concentration):
+        return None
+    rng = np.random.default_rng(seed)
+    return rng.dirichlet(np.full(n_parts, concentration), size=n_transfers)
 
 
 MULE_PREFIX = "CMULE"
@@ -542,6 +606,8 @@ def route_through_network(
     target: str = "isFraud",
     time_column: str = "step",
     n_chains: int = 1,
+    concentration: float = np.inf,
+    seed: int = 0,
 ) -> PerturbedLog:
     """Route groups of thefts through shared chains to one receiving account.
 
@@ -564,6 +630,12 @@ def route_through_network(
     n_chains
         Number of parallel chains :math:`r` of a network, at least 1. Every
         transfer is split into as many parts, one per chain.
+    concentration
+        Dirichlet concentration of the shares of the parts (see
+        :func:`dirichlet_shares`); infinity gives equal parts.
+    seed
+        Seed of the shares. With the same seed, a theft keeps its shares under
+        every number of thefts and hops.
 
     Returns
     -------
@@ -584,7 +656,8 @@ def route_through_network(
     group = np.arange(len(ordered)) // n_thefts
     labels = pd.Series(ordered.index, index=ordered.index)
     chains = labels.groupby([group, ordered["nameDest"].astype(str)]).transform("first")
-    split = split_transfers(log, ordered.index, n_chains)
+    shares = dirichlet_shares(len(ordered), n_chains, concentration, seed)
+    split = split_transfers(log, ordered.index, n_chains, shares=shares)
     parts = np.flatnonzero(split.source.isin(ordered.index))
     chain = np.zeros(len(split.log), dtype="int64")
     chain[parts] = pd.Series(parts).groupby(split.source[parts]).cumcount()
