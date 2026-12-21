@@ -154,6 +154,30 @@ Best response
     choice: more parts mean more transactions to arrange, and a delay leaves
     the stolen funds exposed for longer.
 
+Best response over routings
+    The routing of the mule-network strategy is chosen by the organiser of a
+    group of :math:`q` thefts, since the thefts of a group share their
+    intermediate and receiving accounts. Given a budget :math:`B` of routings
+    :math:`b = (k, s, r)`, ordered by the number of intermediate accounts
+    :math:`r k`, then the number of chains :math:`r`, then the number of steps
+    :math:`s`, and the number :math:`N_g(b)` of detected events of group
+    :math:`g` in the log where every group takes routing :math:`b`, the
+    organiser picks
+
+    .. math::
+
+        b_g^\ast = \operatorname*{arg\,min}_{b \in B} N_g(b),
+
+    the first minimiser in the cost order. When some routing hides the whole
+    group, :math:`b_g^\ast` is the cheapest such routing; otherwise it is the
+    routing that exposes the fewest thefts. The group recall is the share of
+    groups with :math:`N_g(b_g^\ast) > 0`, and the event recall under the best
+    response is :math:`\sum_g N_g(b_g^\ast) / |E|` over the events :math:`E` of
+    the routed transfers. Reading :math:`N_g(b)` from a log in which all groups
+    take the same routing assumes that groups do not affect each other's
+    detection, which holds for the network accounts, since each group has its
+    own, but not exactly for the victims' histories and the window aggregates.
+
 All strategies are evaluated per fraud event, defined as a fraudulent
 transfer together with the cash-out of its receiving account in the same step
 of the unedited log (:mod:`fraud_detection.evaluation.events`): an event is
@@ -1054,4 +1078,146 @@ def best_response_summary(cheapest: pd.Series) -> dict[str, Any]:
         "detected_events": detected,
         "event_recall": detected / n_events if n_events else math.nan,
         "cheapest_edit": {edit: int(counts[edit]) for edit in ordered},
+    }
+
+
+Routing = tuple[int, int, int]
+
+
+def routing_cost(routing: Routing) -> tuple[int, int, int]:
+    """Sort key of a routing :math:`(k, s, r)`: accounts :math:`r k`, chains, steps."""
+    k, s, r = routing
+    return (r * k, r, s)
+
+
+def theft_groups(
+    df: pd.DataFrame,
+    transfers: pd.Index | Sequence[Any],
+    n_thefts: int,
+    events: pd.Series,
+    time_column: str = "step",
+) -> pd.Series:
+    """Network group of every theft, as formed by :func:`route_through_network`.
+
+    Parameters
+    ----------
+    df
+        Unedited transactions in PaySim layout.
+    transfers
+        Index labels of the fraudulent transfers that are routed.
+    n_thefts
+        Number of thefts :math:`q` per group, at least 1.
+    events
+        Output of :func:`fraud_events` on ``df``.
+    time_column
+        Step column.
+
+    Returns
+    -------
+    pandas.Series
+        Group number indexed by the event id of each theft, sorted by event.
+        An event that holds transfers of two groups takes the first.
+    """
+    if n_thefts < 1:
+        raise ValueError("n_thefts must be at least 1.")
+    selected = np.flatnonzero(df.index.isin(pd.Index(transfers)))
+    steps = df[time_column].to_numpy()[selected]
+    ordered = selected[np.argsort(steps, kind="stable")]
+    group = np.arange(len(ordered)) // n_thefts
+    ids = events.to_numpy()[ordered]
+    result = pd.Series(group, index=ids).groupby(level=0).min()
+    result.index.name = "event"
+    return result.rename("group")
+
+
+@dataclass(frozen=True)
+class RoutingResponse:
+    """Routing chosen for every group and the resulting detections.
+
+    Attributes
+    ----------
+    groups
+        One row per group with its ``events``, the chosen ``routing``, the
+        number of ``detected_events`` under it, and ``hidden``, True when no
+        event of the group is detected.
+    detected
+        Detection of every event under the routing of its group.
+    """
+
+    groups: pd.DataFrame
+    detected: pd.Series
+
+
+def best_routing_response(
+    detected: pd.DataFrame,
+    groups: pd.Series,
+    cost: Callable[[Routing], Any] = routing_cost,
+) -> RoutingResponse:
+    """Routing of each group that exposes the fewest thefts, cheapest first.
+
+    Parameters
+    ----------
+    detected
+        Detection frame of :func:`evaluate_with_detections`, one column per
+        routing of the budget. Events absent from it count as not detected.
+    groups
+        Output of :func:`theft_groups`; only its events are used.
+    cost
+        Sort key of a routing; ties in the number of detected events go to
+        the first routing in this order.
+
+    Returns
+    -------
+    RoutingResponse
+        Choice per group and detection per event under that choice.
+    """
+    if detected.shape[1] == 0:
+        raise ValueError("The budget must contain at least one routing.")
+    order = sorted(detected.columns, key=cost)
+    matrix = detected.reindex(index=groups.index, columns=order, fill_value=False)
+    matrix = matrix.astype(bool)
+    counts = matrix.groupby(groups).sum()
+    choice = counts.to_numpy().argmin(axis=1)
+    chosen = [order[i] for i in choice]
+    exposed = counts.to_numpy()[np.arange(len(counts)), choice]
+    table = pd.DataFrame(
+        {
+            "events": groups.value_counts().reindex(counts.index).to_numpy(),
+            "routing": pd.Series(chosen, index=counts.index, dtype=object),
+            "detected_events": exposed.astype("int64"),
+            "hidden": exposed == 0,
+        },
+        index=counts.index,
+    )
+    table.index.name = "group"
+    column = pd.Series(choice, index=counts.index).reindex(groups.to_numpy())
+    per_event = matrix.to_numpy()[np.arange(len(groups)), column.to_numpy()]
+    return RoutingResponse(table, pd.Series(per_event, index=groups.index))
+
+
+def routing_response_summary(response: RoutingResponse) -> dict[str, Any]:
+    """Group and event recall under the best routing, with the routing counts.
+
+    Returns
+    -------
+    dict
+        ``groups``, ``hidden_groups``, ``group_recall`` (share of groups not
+        hidden), ``events``, ``detected_events``, ``event_recall``, and
+        ``cheapest_routing``, the number of hidden groups per routing in cost
+        order. Recalls are NaN without groups.
+    """
+    table = response.groups
+    hidden = table.loc[table["hidden"], "routing"]
+    counts = hidden.value_counts(sort=False)
+    ordered = sorted(counts.index, key=routing_cost) if len(counts) else []
+    n_groups, n_events = len(table), len(response.detected)
+    detected = int(response.detected.sum())
+    return {
+        "groups": n_groups,
+        "hidden_groups": len(hidden),
+        "group_recall": (n_groups - len(hidden)) / n_groups if n_groups else math.nan,
+        "events": n_events,
+        "detected_events": detected,
+        "event_recall": detected / n_events if n_events else math.nan,
+        "cheapest_routing": {routing: int(counts[routing]) for routing in ordered},
     }
