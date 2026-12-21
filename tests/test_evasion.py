@@ -1154,6 +1154,8 @@ def test_mule_network_strategy_nests_chain_and_shared_mule(log):
     # Intermediate accounts are mules, and a shared chain needs fewer of them
     mules = table["mule_accounts"]
     assert mules[(3, 0, 1)] < mules[(3, 1, 1)] < mules[(1, 1, 1)]
+    # The propagated ranking is reported next to the received-row aggregations
+    assert table["account_pr_auc_propagated"].between(0, 1).all()
 
 
 def test_cli_mule_network(tmp_path: Path) -> None:

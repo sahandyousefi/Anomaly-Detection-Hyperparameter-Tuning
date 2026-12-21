@@ -13,6 +13,7 @@ from fraud_detection.evaluation.account_ranking import (
     first_transfer_steps,
     mule_labels,
     r_precision,
+    transfer_suspicion,
 )
 from fraud_detection.evaluation.metrics import pr_auc
 
@@ -166,7 +167,7 @@ def test_difference_is_paired_against_max(scored_log):
     table = account_ranking_intervals(df, scores, n_resamples=300, seed=1)
     labels = mule_labels(df)
     top = account_scores(df, scores, labels.index, "max")
-    for aggregation in ("mean", "noisy_or"):
+    for aggregation in ("mean", "noisy_or", "propagated"):
         ranked = account_scores(df, scores, labels.index, aggregation)
         expected = pr_auc(labels, ranked) - pr_auc(labels, top)
         row = table.loc[aggregation]
@@ -191,3 +192,82 @@ def test_intervals_are_reproducible_and_validated(scored_log, fold):
         account_ranking_intervals(df, scores, confidence=1.0)
     legitimate = fold.assign(isFraud=0, step=1)
     assert account_ranking_intervals(legitimate, SCORES) is None
+
+
+def _timed(type_, orig, dest, step, fraud=0):
+    return {**_row(type_, orig, dest, fraud), "step": step}
+
+
+def test_suspicion_follows_funds_down_a_chain():
+    fold = pd.DataFrame(
+        [
+            _timed("TRANSFER", "V1", "I1", 1, 1),
+            _timed("TRANSFER", "I1", "I2", 1, 1),
+            _timed("TRANSFER", "I2", "M1", 2, 1),
+            _timed("CASH_OUT", "M1", "C9", 2, 1),
+            _timed("TRANSFER", "C2", "A1", 2),
+        ]
+    )
+    scores = np.array([0.9, 0.1, 0.1, 0.3, 0.2])
+    held = transfer_suspicion(fold, scores, decay=0.8)
+    assert held.to_dict() == pytest.approx(
+        {"A1": 0.2, "I1": 0.9, "I2": 0.72, "M1": 0.576}
+    )
+    accounts = mule_labels(fold).index
+    top = account_scores(fold, scores, accounts, "max")
+    propagated = account_scores(fold, scores, accounts, "propagated")
+    assert top["M1"] == pytest.approx(0.1)
+    assert propagated["M1"] == pytest.approx(0.8**2 * 0.9)
+    assert propagated["A1"] == pytest.approx(top["A1"])
+
+
+def test_suspicion_moves_forward_in_time_only():
+    fold = pd.DataFrame(
+        [
+            _timed("TRANSFER", "A1", "B1", 1),
+            _timed("TRANSFER", "V1", "A1", 2, 1),
+            _timed("TRANSFER", "A1", "B2", 3),
+        ]
+    )
+    held = transfer_suspicion(fold, np.array([0.1, 0.9, 0.1]), decay=0.5)
+    # B1 was paid before A1 received the flagged transfer
+    assert held["B1"] == pytest.approx(0.1)
+    assert held["B2"] == pytest.approx(0.45)
+
+
+def test_hops_within_a_step_are_limited():
+    fold = pd.DataFrame(
+        [
+            _timed("TRANSFER", "I2", "I3", 1),
+            _timed("TRANSFER", "I1", "I2", 1),
+            _timed("TRANSFER", "V1", "I1", 1, 1),
+        ]
+    )
+    scores = np.array([0.0, 0.0, 1.0])
+    one = transfer_suspicion(fold, scores, decay=0.5, step_hops=1)
+    three = transfer_suspicion(fold, scores, decay=0.5, step_hops=3)
+    assert one.to_dict() == {"I1": 1.0, "I2": 0.0, "I3": 0.0}
+    assert three.to_dict() == {"I1": 1.0, "I2": 0.5, "I3": 0.25}
+    # Without a step column all rows count as one step
+    untimed = transfer_suspicion(fold.drop(columns="step"), scores, 0.5, 3)
+    pd.testing.assert_series_equal(untimed, three)
+
+
+def test_no_decay_gives_the_received_transfer_maximum(scored_log):
+    df, scores = scored_log
+    held = transfer_suspicion(df, scores, decay=0.0)
+    transfers = df[df["type"] == "TRANSFER"]
+    expected = pd.Series(scores[transfers.index], index=transfers["nameDest"])
+    expected = expected.groupby(level=0).max()
+    np.testing.assert_allclose(held.to_numpy(), expected.sort_index().to_numpy())
+
+
+def test_suspicion_validation(fold):
+    with pytest.raises(ValueError, match="decay"):
+        transfer_suspicion(fold, SCORES, decay=1.0)
+    with pytest.raises(ValueError, match="step_hops"):
+        transfer_suspicion(fold, SCORES, step_hops=0)
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        transfer_suspicion(fold, SCORES * 2)
+    with pytest.raises(ValueError, match="one score per row"):
+        transfer_suspicion(fold, SCORES[:2])

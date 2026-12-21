@@ -99,7 +99,7 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
     assert 0 <= events["amount_recall"] <= 1
     ranking = result.account_ranking
     assert 0 < ranking["mule_accounts"] < ranking["accounts"]
-    for aggregation in ("max", "mean", "noisy_or"):
+    for aggregation in ("max", "mean", "noisy_or", "propagated"):
         # No ranking does worse than the worst order, which sits near the share
         values = ranking[aggregation]
         assert 0 < values["pr_auc"] <= 1

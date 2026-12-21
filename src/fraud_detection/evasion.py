@@ -423,9 +423,9 @@ def _with_cheapest_counts(table: pd.DataFrame, cheapest: pd.Series) -> pd.DataFr
 
 
 def _account_columns(
-    fold: pd.DataFrame, scores: np.ndarray, target: str
+    fold: pd.DataFrame, scores: np.ndarray, target: str, time_column: str
 ) -> dict[str, float]:
-    report = account_ranking_report(fold, scores, target)
+    report = account_ranking_report(fold, scores, target, time_column=time_column)
     columns = {
         "mule_accounts": math.nan if report is None else report["mule_accounts"],
         "mule_share": math.nan if report is None else report["mule_share"],
@@ -563,7 +563,7 @@ def evasion_from_config(
         truncated = {d: int((moved + d > bounds.test_end).sum()) for d in values}
     extra = None
     if strategy in _SHARED_ACCOUNT_STRATEGIES:
-        extra = partial(_account_columns, target=target)
+        extra = partial(_account_columns, target=target, time_column=time_column)
     result, detected = evaluate_with_detections(
         model,
         threshold,

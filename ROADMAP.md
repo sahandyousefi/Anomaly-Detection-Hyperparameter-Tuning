@@ -186,7 +186,6 @@ Phase 19 compares review orders, team sizes, and review times one at a time, and
 
 Phase 20 prices the delay of the review queue at one assumed cost and chooses the threshold for a given review order, so the order, the maximum wait, and the threshold are still not chosen together, and the result has no interval. On the network side, the routing of the stress tests is fixed in advance, the parts of a split theft are equal, and the second-order features reach one intermediate account back. The ranking of receiving accounts uses the scores of received rows only, so it cannot follow funds along a chain. This phase chooses the review policy as a whole, measures its sensitivity and sampling variation, and adds features, an adversary, and a ranking that follow the flow of funds.
 
-- [ ] Account ranking along transfers: propagate transaction scores over the point-in-time transfer graph to accounts downstream of a flagged account, and compare the ranking with the received-row aggregations on clean and routed test logs
 - [ ] `docs/methodology.md`, model card, and README sections on the Phase 21 additions, with their assumptions
 
 
@@ -358,3 +357,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-20: Unequal parts in split networks: parts drawn from a Dirichlet distribution with a concentration parameter, as a further setting of the `mule-network` strategy, with equal parts as the limit
 - [x] 2026-12-21: Best response over routings, part 1: for each group of thefts, the cheapest routing $(k, s, r)$ in a budget that raises no alert, or the routing that exposes the fewest thefts when none does, with the group recall and the event recall under that choice
 - [x] 2026-12-21: Best response over routings, part 2: `fraud-detection routing-augmentation --best-response`, the best routing of every group against the model with and without routed copies, with a paired block bootstrap interval of the event recall difference and the tables in the run report
+- [x] 2026-12-21: Account ranking along transfers: propagate transaction scores over the point-in-time transfer graph to accounts downstream of a flagged account, and compare the ranking with the received-row aggregations on clean and routed test logs

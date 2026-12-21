@@ -32,6 +32,41 @@ received from a mule (the destination of its cash-out) are pooled for the
 receiving account, so an account paid by a mule can rank high without
 being one.
 
+None of these scores can follow funds along a chain of accounts. When a theft
+is routed :math:`V \to I_1 \to \dots \to I_k \to M`, the first hop carries
+the victim's balance pattern, which the model scores high, while the later
+hops leave accounts without history and may score low. The propagated score
+passes suspicion along the transfers in the direction of the funds. Every
+account :math:`a` holds a suspicion :math:`u_a`, zero before the fold, and a
+transfer :math:`i` from :math:`o` to :math:`d` at step :math:`t_i` carries
+
+.. math::
+
+    v_i = \max\bigl(s_i, \gamma \, u_o(t_i)\bigr), \qquad
+    u_d \leftarrow \max(u_d, v_i),
+
+with a decay :math:`\gamma \in [0, 1)`. Here :math:`u_o(t_i)` uses only the
+transfers received by :math:`o` up to step :math:`t_i`, so suspicion moves
+forward in time and a payment sent before the account was funded by a
+flagged account takes nothing from it. The order of rows within a step is
+not known, so transfers of the same step propagate among themselves over at
+most :math:`H` hops, and across steps without a limit on the depth. An
+account :math:`h` hops downstream of a transfer with score :math:`s` holds at
+least :math:`\gamma^h s`. The account score is
+
+.. math::
+
+    S^{\mathrm{prop}}_a = \max\bigl(S^{\max}_a, u_a\bigr),
+
+computed at the end of the fold, which equals :math:`S^{\max}_a` for
+:math:`\gamma = 0`. The price of the propagation is that a legitimate account
+paid by a falsely flagged one inherits part of its suspicion, so the
+comparison with :math:`S^{\max}` on unedited logs measures this cost and the
+comparison on routed logs measures the gain. Only transfers propagate, since
+the funds of a cash-out leave the accounts of the log, and only rows of the
+fold are used, so an account funded before the fold starts holds no
+suspicion from that funding.
+
 Each ranking is evaluated with account-level average precision (PR-AUC) and
 with R-precision, the precision among the :math:`M` highest-ranked accounts
 when the fold holds :math:`M` mules (equal to the recall at that cut-off).
@@ -77,7 +112,9 @@ from fraud_detection.evaluation.uncertainty import (
     resample_multiplicities,
 )
 
-AGGREGATIONS: tuple[str, ...] = ("max", "mean", "noisy_or")
+AGGREGATIONS: tuple[str, ...] = ("max", "mean", "noisy_or", "propagated")
+DEFAULT_DECAY = 0.8
+DEFAULT_STEP_HOPS = 8
 
 
 def mule_labels(fold: pd.DataFrame, target: str = "isFraud") -> pd.Series:
@@ -112,12 +149,83 @@ def _participation(
     return pd.concat([receiving, sending], ignore_index=True)
 
 
+def transfer_suspicion(
+    fold: pd.DataFrame,
+    scores: ArrayLike,
+    decay: float = DEFAULT_DECAY,
+    step_hops: int = DEFAULT_STEP_HOPS,
+    time_column: str = "step",
+) -> pd.Series:
+    r"""Suspicion :math:`u_a` that each account receives along the transfers.
+
+    Parameters
+    ----------
+    fold
+        Transactions in PaySim layout.
+    scores
+        Score of each row of ``fold``, in ``[0, 1]``.
+    decay
+        Factor :math:`\gamma \in [0, 1)` applied at every hop.
+    step_hops
+        Hops :math:`H` that suspicion can travel among the transfers of one
+        step, at least 1.
+    time_column
+        Step column. Without it, all rows are taken as one step.
+
+    Returns
+    -------
+    pandas.Series
+        Suspicion indexed by every account that receives a transfer, sorted.
+    """
+    if not 0 <= decay < 1:
+        raise ValueError("decay must be in [0, 1).")
+    if step_hops < 1:
+        raise ValueError("step_hops must be at least 1.")
+    s = np.asarray(scores, dtype="float64")
+    if s.shape != (len(fold),):
+        raise ValueError("Provide one score per row of the fold.")
+    if ((s < 0) | (s > 1)).any():
+        raise ValueError("Propagation needs scores in [0, 1].")
+    transfer = (fold["type"].astype(str) == TRANSFER).to_numpy()
+    rows = fold.loc[transfer]
+    steps = (
+        rows[time_column].to_numpy()
+        if time_column in rows.columns
+        else np.zeros(len(rows), dtype="int64")
+    )
+    codes, names = pd.factorize(
+        np.concatenate(
+            [
+                rows["nameOrig"].to_numpy(dtype=object),
+                rows["nameDest"].to_numpy(dtype=object),
+            ]
+        )
+    )
+    orig, dest = codes[: len(rows)], codes[len(rows) :]
+    own = s[transfer]
+    held = np.zeros(len(names))
+    order = np.argsort(steps, kind="stable")
+    bounds = np.flatnonzero(np.diff(steps[order])) + 1
+    for block in np.split(order, bounds):
+        o, d, base = orig[block], dest[block], own[block]
+        for _ in range(step_hops):
+            carried = np.maximum(base, decay * held[o])
+            before = held[d].copy()
+            np.maximum.at(held, d, carried)
+            if np.array_equal(before, held[d]):
+                break
+    received = np.unique(dest)
+    result = pd.Series(held[received], index=pd.Index(names[received], name="account"))
+    return result.sort_index().rename("suspicion")
+
+
 def account_scores(
     fold: pd.DataFrame,
     scores: ArrayLike,
     accounts: pd.Index,
     aggregation: str = "max",
     include_outgoing: bool = False,
+    time_column: str = "step",
 ) -> pd.Series:
     """Aggregate transaction scores into one score per account.
 
@@ -133,6 +241,10 @@ def account_scores(
         One of :data:`AGGREGATIONS`.
     include_outgoing
         Also pool the rows the account originates.
+    time_column
+        Step column, used by the ``propagated`` aggregation, which takes the
+        maximum with the suspicion of :func:`transfer_suspicion` at its
+        default decay and hops.
 
     Returns
     -------
@@ -151,7 +263,11 @@ def account_scores(
     rows = _participation(fold, s, include_outgoing)
     rows = rows[rows["account"].isin(accounts)]
     grouped = rows.groupby("account")["s"]
-    if aggregation == "max":
+    if aggregation == "propagated":
+        held = transfer_suspicion(fold, s, time_column=time_column)
+        top = grouped.max()
+        result = np.fmax(top, held.reindex(top.index))
+    elif aggregation == "max":
         result = grouped.max()
     elif aggregation == "mean":
         result = grouped.mean()
@@ -182,6 +298,7 @@ def _ranking_inputs(
     scores: ArrayLike,
     target: str,
     include_outgoing: bool,
+    time_column: str = "step",
 ) -> tuple[pd.Series, dict[str, np.ndarray]] | None:
     labels = mule_labels(fold, target)
     n_mules = int(labels.sum())
@@ -189,7 +306,7 @@ def _ranking_inputs(
         return None
     ranked = {
         aggregation: account_scores(
-            fold, scores, labels.index, aggregation, include_outgoing
+            fold, scores, labels.index, aggregation, include_outgoing, time_column
         ).to_numpy()
         for aggregation in AGGREGATIONS
     }
@@ -201,6 +318,7 @@ def account_ranking_report(
     scores: ArrayLike,
     target: str = "isFraud",
     include_outgoing: bool = False,
+    time_column: str = "step",
 ) -> dict[str, Any] | None:
     """Account-level PR-AUC and R-precision of each aggregation.
 
@@ -214,6 +332,8 @@ def account_ranking_report(
         Binary label column.
     include_outgoing
         Also pool the rows each account originates.
+    time_column
+        Step column of the propagated score.
 
     Returns
     -------
@@ -222,7 +342,7 @@ def account_ranking_report(
         a dict with ``pr_auc`` and ``r_precision``. ``None`` when the
         candidates hold no mule or no legitimate account.
     """
-    inputs = _ranking_inputs(fold, scores, target, include_outgoing)
+    inputs = _ranking_inputs(fold, scores, target, include_outgoing, time_column)
     if inputs is None:
         return None
     labels, ranked = inputs
@@ -297,7 +417,7 @@ def account_ranking_intervals(
     """
     if not 0 < confidence < 1:
         raise ValueError("confidence must be in (0, 1).")
-    inputs = _ranking_inputs(fold, scores, target, include_outgoing)
+    inputs = _ranking_inputs(fold, scores, target, include_outgoing, time_column)
     if inputs is None:
         return None
     labels, ranked = inputs
@@ -355,4 +475,5 @@ __all__ = [
     "first_transfer_steps",
     "mule_labels",
     "r_precision",
+    "transfer_suspicion",
 ]

@@ -830,7 +830,9 @@ def _account_ranking(
     fold: pd.DataFrame, scores: np.ndarray, config: Config
 ) -> dict[str, Any] | None:
     target = config.data.target
-    report = account_ranking_report(fold, scores, target)
+    report = account_ranking_report(
+        fold, scores, target, time_column=config.data.time_column
+    )
     evaluation = config.evaluation
     if report is None or evaluation.bootstrap_resamples == 0:
         return report
