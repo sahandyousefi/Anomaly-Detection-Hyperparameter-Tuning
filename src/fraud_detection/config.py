@@ -184,6 +184,9 @@ class EvaluationConfig:
     ``audit_target_half_width``, when set, treats that audit as a pilot and
     also reports the audit size that would give a recall interval of this
     half-width.
+    ``account_decays``, when set, lists decays in [0, 1) at which the
+    propagated account score is also evaluated, next to 0 (the maximum) and
+    the default decay (see :mod:`fraud_detection.evaluation.account_ranking`).
     """
 
     threshold_strategy: ThresholdStrategy = "cost"
@@ -206,6 +209,7 @@ class EvaluationConfig:
     audit_sample_size: int | None = None
     audit_strata: int = 4
     audit_target_half_width: float | None = None
+    account_decays: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.threshold_strategy not in get_args(ThresholdStrategy):
@@ -234,6 +238,7 @@ class EvaluationConfig:
         self._check_integer_list("review_max_waits", "non-negative", 0)
         self._check_integer_list("review_capacity_grid", "positive", 1)
         self._check_delay_cost_grid()
+        self._check_account_decays()
         if self.review_delay_cost is not None and not _is_positive_number(
             self.review_delay_cost
         ):
@@ -317,6 +322,21 @@ class EvaluationConfig:
                 "review_delay_cost_grid must be a list of positive numbers or null."
             )
         object.__setattr__(self, "review_delay_cost_grid", tuple(values))
+
+    def _check_account_decays(self) -> None:
+        values = self.account_decays
+        if values is None:
+            return
+        if (
+            not isinstance(values, list | tuple)
+            or not values
+            or not all(
+                isinstance(v, int | float) and not isinstance(v, bool) and 0 <= v < 1
+                for v in values
+            )
+        ):
+            raise ConfigError("account_decays must be a list of numbers in [0, 1).")
+        object.__setattr__(self, "account_decays", tuple(float(v) for v in values))
 
     def _check_integer_list(self, name: str, kind: str, minimum: int) -> None:
         values = getattr(self, name)

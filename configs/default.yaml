@@ -96,6 +96,10 @@ evaluation:
   # configured values are always part of the grid; null adds no others.
   review_delay_cost_grid: [1.0e-7, 1.0e-5]
   review_capacity_grid: null
+  # Decays at which the account score propagated along transfers is also
+  # evaluated, next to 0 (the maximum) and the default of 0.8. The values are
+  # assumed; null evaluates the default only.
+  account_decays: [0.5, 0.95]
   # Unflagged test rows audited at random to estimate recall without the
   # labels of the other unflagged rows; null disables the audit. The size is
   # an assumed audit budget, not a PaySim quantity.

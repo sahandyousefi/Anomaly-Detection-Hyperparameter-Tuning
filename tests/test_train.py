@@ -105,6 +105,11 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
         assert 0 < values["pr_auc"] <= 1
         assert values["pr_auc_lower"] <= values["pr_auc"] <= values["pr_auc_upper"]
     assert "difference_from_max" not in ranking["max"]
+    # The default configuration evaluates the propagated score at two more decays
+    assert list(ranking["decay_grid"]) == ["0", "0.5", "0.8", "0.95"]
+    assert ranking["decay_grid"]["0"]["pr_auc"] == pytest.approx(
+        ranking["max"]["pr_auc"]
+    )
     assert ranking["mean"]["difference_lower"] <= ranking["mean"]["difference_upper"]
     groups = result.new_accounts
     cells = result.segments.set_index(["dimension", "segment"])

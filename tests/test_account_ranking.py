@@ -10,6 +10,8 @@ from fraud_detection.evaluation.account_ranking import (
     account_ranking_intervals,
     account_ranking_report,
     account_scores,
+    decay_grid,
+    decay_values,
     first_transfer_steps,
     mule_labels,
     r_precision,
@@ -271,3 +273,34 @@ def test_suspicion_validation(fold):
         transfer_suspicion(fold, SCORES * 2)
     with pytest.raises(ValueError, match="one score per row"):
         transfer_suspicion(fold, SCORES[:2])
+
+
+def test_decay_grid_holds_the_maximum_and_the_default(scored_log):
+    df, scores = scored_log
+    assert decay_values((0.95, 0.5, 0.5)) == (0.0, 0.5, 0.8, 0.95)
+    with pytest.raises(ValueError, match="Decays"):
+        decay_values((1.0,))
+    grid = decay_grid(df, scores, (0.5,))
+    assert grid.index.name == "decay"
+    assert list(grid.index) == [0.0, 0.5, 0.8]
+    report = account_ranking_report(df, scores)
+    assert grid.loc[0.0, "pr_auc"] == pytest.approx(report["max"]["pr_auc"])
+    assert grid.loc[0.8, "pr_auc"] == pytest.approx(report["propagated"]["pr_auc"])
+    assert decay_grid(df.assign(isFraud=0), scores) is None
+
+
+def test_a_higher_decay_lifts_the_end_of_a_chain():
+    fold = pd.DataFrame(
+        [
+            _timed("TRANSFER", "V1", "I1", 1, 1),
+            _timed("TRANSFER", "I1", "M1", 1, 1),
+            _timed("TRANSFER", "C2", "A1", 1),
+            _timed("TRANSFER", "C3", "A2", 1),
+        ]
+    )
+    scores = np.array([0.9, 0.1, 0.3, 0.2])
+    grid = decay_grid(fold, scores, (0.2,))
+    # Only a decay above 1/3 carries M1 past the legitimate receivers
+    assert grid.loc[0.0, "r_precision"] == pytest.approx(0.5)
+    assert grid.loc[0.2, "r_precision"] == pytest.approx(0.5)
+    assert grid.loc[0.8, "r_precision"] == pytest.approx(1.0)

@@ -96,6 +96,7 @@ the test period and not the variation of the fitted model.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -114,6 +115,8 @@ from fraud_detection.evaluation.uncertainty import (
 
 AGGREGATIONS: tuple[str, ...] = ("max", "mean", "noisy_or", "propagated")
 DEFAULT_DECAY = 0.8
+# Column of the account-level PR-AUC of the propagated score at one decay
+DECAY_COLUMN_PREFIX = "account_pr_auc_propagated_decay_"
 DEFAULT_STEP_HOPS = 8
 
 
@@ -226,8 +229,9 @@ def account_scores(
     aggregation: str = "max",
     include_outgoing: bool = False,
     time_column: str = "step",
+    decay: float = DEFAULT_DECAY,
 ) -> pd.Series:
-    """Aggregate transaction scores into one score per account.
+    r"""Aggregate transaction scores into one score per account.
 
     Parameters
     ----------
@@ -244,7 +248,9 @@ def account_scores(
     time_column
         Step column, used by the ``propagated`` aggregation, which takes the
         maximum with the suspicion of :func:`transfer_suspicion` at its
-        default decay and hops.
+        default hops.
+    decay
+        Decay :math:`\gamma` of the ``propagated`` aggregation.
 
     Returns
     -------
@@ -264,7 +270,7 @@ def account_scores(
     rows = rows[rows["account"].isin(accounts)]
     grouped = rows.groupby("account")["s"]
     if aggregation == "propagated":
-        held = transfer_suspicion(fold, s, time_column=time_column)
+        held = transfer_suspicion(fold, s, decay, time_column=time_column)
         top = grouped.max()
         result = np.fmax(top, held.reindex(top.index))
     elif aggregation == "max":
@@ -359,6 +365,62 @@ def account_ranking_report(
             "r_precision": r_precision(y, account_score),
         }
     return report
+
+
+def decay_values(decays: Sequence[float] = ()) -> tuple[float, ...]:
+    """Sorted decays with 0 (the maximum) and :data:`DEFAULT_DECAY` added."""
+    values = {0.0, DEFAULT_DECAY, *map(float, decays)}
+    if any(not 0 <= value < 1 for value in values):
+        raise ValueError("Decays must be in [0, 1).")
+    return tuple(sorted(values))
+
+
+def decay_grid(
+    fold: pd.DataFrame,
+    scores: ArrayLike,
+    decays: Sequence[float] = (),
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> pd.DataFrame | None:
+    r"""Account-level PR-AUC and R-precision of the propagated score per decay.
+
+    Parameters
+    ----------
+    fold
+        Transactions in PaySim layout, typically the test fold.
+    scores
+        Transaction scores aligned with ``fold``, in ``[0, 1]``.
+    decays
+        Decays :math:`\gamma` to evaluate, completed by :func:`decay_values`,
+        so the maximum (:math:`\gamma = 0`) and the default are always rows.
+    target
+        Binary label column.
+    time_column
+        Step column.
+
+    Returns
+    -------
+    pandas.DataFrame or None
+        ``pr_auc`` and ``r_precision`` indexed by ``decay``. ``None`` when the
+        candidates hold no mule or no legitimate account.
+    """
+    grid = decay_values(decays)
+    labels = mule_labels(fold, target)
+    y = labels.to_numpy()
+    if y.sum() in (0, len(y)):
+        return None
+    rows = {}
+    for decay in grid:
+        ranked = account_scores(
+            fold, scores, labels.index, "propagated", False, time_column, decay
+        ).to_numpy()
+        rows[decay] = {
+            "pr_auc": pr_auc(y, ranked),
+            "r_precision": r_precision(y, ranked),
+        }
+    table = pd.DataFrame.from_dict(rows, orient="index")
+    table.index.name = "decay"
+    return table
 
 
 def first_transfer_steps(
@@ -469,9 +531,12 @@ def account_ranking_intervals(
 
 __all__ = [
     "AGGREGATIONS",
+    "DECAY_COLUMN_PREFIX",
     "account_ranking_intervals",
     "account_ranking_report",
     "account_scores",
+    "decay_grid",
+    "decay_values",
     "first_transfer_steps",
     "mule_labels",
     "r_precision",

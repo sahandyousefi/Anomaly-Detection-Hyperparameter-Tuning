@@ -39,7 +39,10 @@ from typing import Any
 import pandas as pd
 
 from fraud_detection.evaluate import markdown_table
-from fraud_detection.evaluation.account_ranking import AGGREGATIONS
+from fraud_detection.evaluation.account_ranking import (
+    AGGREGATIONS,
+    DECAY_COLUMN_PREFIX,
+)
 from fraud_detection.evaluation.queue_sensitivity import SENSITIVITY_COLUMNS
 from fraud_detection.evaluation.queue_threshold import QUEUE_COST_METRICS
 from fraud_detection.evaluation.retraining import DRIFT, STATIC
@@ -653,7 +656,23 @@ def account_ranking_section(ranking: dict[str, Any]) -> str:
             "the difference from `max` is paired, with the same resamples for "
             "both rankings.\n\n"
         )
-    return note + "\n".join(lines) + "\n"
+    body = note + "\n".join(lines) + "\n"
+    if ranking.get("decay_grid"):
+        body += "\n" + _decay_grid_section(ranking["decay_grid"])
+    return body
+
+
+def _decay_grid_section(grid: dict[str, dict[str, float]]) -> str:
+    lines = [
+        "Propagated score by decay; a decay of 0 is the maximum.\n",
+        "| Decay | PR-AUC | R-precision |",
+        "|---|---|---|",
+    ]
+    for decay, values in grid.items():
+        cells = [decay, _format_value(values["pr_auc"])]
+        cells.append(_format_value(values["r_precision"]))
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
 
 
 def threshold_adaptation_section(table: pd.DataFrame) -> str:
@@ -791,7 +810,10 @@ def _evasion_table(path: Path, columns: Sequence[str] | None = None) -> pd.DataF
     index = [c for c in table.columns if c in EVASION_INDEX]
     table = table.set_index(index) if index else table
     if columns is not None:
-        table = table[[c for c in columns if c in table.columns]]
+        kept = [c for c in columns if c in table.columns]
+        # One column per decay of the propagated account score
+        kept += [c for c in table.columns if c.startswith(DECAY_COLUMN_PREFIX)]
+        table = table[kept]
     return table
 
 

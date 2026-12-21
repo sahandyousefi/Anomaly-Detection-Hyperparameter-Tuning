@@ -256,3 +256,19 @@ def test_monitoring_settings_validated(
     raw["monitoring"][key] = value
     with pytest.raises(ConfigError, match=match):
         config_from_dict(raw)
+
+
+@pytest.mark.parametrize("value", [[], [1.0], [-0.1], [0.5, True], 0.5])
+def test_account_decays_validated(raw_config: dict, value: object) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"]["account_decays"] = value
+    with pytest.raises(ConfigError, match="account_decays"):
+        config_from_dict(raw)
+
+
+def test_account_decays_become_floats(raw_config: dict) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"]["account_decays"] = [0, 0.5]
+    assert config_from_dict(raw).evaluation.account_decays == (0.0, 0.5)
+    raw["evaluation"]["account_decays"] = None
+    assert config_from_dict(raw).evaluation.account_decays is None

@@ -34,6 +34,10 @@ test transfer, and the account-level PR-AUC and R-precision of the ranking of
 these accounts (:mod:`fraud_detection.evaluation.account_ranking`). The mule
 share falls as :math:`q` grows, so the account-level PR-AUC has a different
 chance level in every row.
+With ``--decays`` (or ``evaluation.account_decays``), the table adds the
+account-level PR-AUC of the score propagated along transfers at each decay, with
+0 (the maximum) and the default decay always included, in columns named
+``account_pr_auc_propagated_decay_<decay>``.
 
 The ``mule-network`` strategy combines the two: groups of :math:`q` thefts
 share a chain of :math:`k` intermediate accounts and the receiving account at
@@ -114,7 +118,10 @@ from fraud_detection.data.split import StepBoundaries, TimeSplit, time_split
 from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.account_ranking import (
     AGGREGATIONS,
+    DECAY_COLUMN_PREFIX,
     account_ranking_report,
+    decay_grid,
+    decay_values,
 )
 from fraud_detection.evaluation.evasion import (
     PerturbedLog,
@@ -423,7 +430,11 @@ def _with_cheapest_counts(table: pd.DataFrame, cheapest: pd.Series) -> pd.DataFr
 
 
 def _account_columns(
-    fold: pd.DataFrame, scores: np.ndarray, target: str, time_column: str
+    fold: pd.DataFrame,
+    scores: np.ndarray,
+    target: str,
+    time_column: str,
+    decays: tuple[float, ...] | None = None,
 ) -> dict[str, float]:
     report = account_ranking_report(fold, scores, target, time_column=time_column)
     columns = {
@@ -435,6 +446,12 @@ def _account_columns(
         for metric in ("pr_auc", "r_precision"):
             name = f"account_{metric}_{aggregation}"
             columns[name] = values.get(metric, math.nan)
+    if decays is not None:
+        grid = decay_grid(fold, scores, decays, target, time_column)
+        for decay in decay_values(decays):
+            columns[f"{DECAY_COLUMN_PREFIX}{decay:g}"] = (
+                math.nan if grid is None else float(grid.loc[decay, "pr_auc"])
+            )
     return columns
 
 
@@ -563,7 +580,12 @@ def evasion_from_config(
         truncated = {d: int((moved + d > bounds.test_end).sum()) for d in values}
     extra = None
     if strategy in _SHARED_ACCOUNT_STRATEGIES:
-        extra = partial(_account_columns, target=target, time_column=time_column)
+        extra = partial(
+            _account_columns,
+            target=target,
+            time_column=time_column,
+            decays=config.evaluation.account_decays,
+        )
     result, detected = evaluate_with_detections(
         model,
         threshold,
@@ -959,6 +981,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         " chain, for mule-network; inf for equal parts (default: equal parts only).",
     )
     parser.add_argument(
+        "--decays",
+        type=float,
+        nargs="+",
+        default=None,
+        metavar="GAMMA",
+        help="Decays in [0, 1) of the account score propagated along transfers,"
+        " for shared-mule and mule-network (default: evaluation.account_decays).",
+    )
+    parser.add_argument(
         "--thefts",
         type=int,
         nargs="+",
@@ -1041,6 +1072,8 @@ def _settings(args: argparse.Namespace) -> dict[str, Any]:
         settings.update(zip(STRATEGIES[args.strategy], map(list, grid), strict=True))
     if args.strategy not in _NOT_SPLITTING:
         settings["cap"] = args.cap
+    if args.strategy in _SHARED_ACCOUNT_STRATEGIES and args.decays is not None:
+        settings["decays"] = list(args.decays)
     return settings
 
 
@@ -1105,6 +1138,9 @@ def run_from_args(args: argparse.Namespace) -> int:
     config = load_config(args.config)
     if args.params is not None:
         config = replace(config, model=load_model_override(args.params))
+    if args.decays is not None:
+        evaluation = replace(config.evaluation, account_decays=tuple(args.decays))
+        config = replace(config, evaluation=evaluation)
     df = load_dataset(config, args.synthetic_rows)
     settings = _settings(args)
     names = STRATEGIES[args.strategy]

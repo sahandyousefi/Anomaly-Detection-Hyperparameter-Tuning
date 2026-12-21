@@ -11,6 +11,7 @@ from fraud_detection import cli
 from fraud_detection.config import FeaturesConfig, SplitConfig, load_config
 from fraud_detection.data.split import compute_step_boundaries, time_split
 from fraud_detection.data.synthetic import generate_paysim_like
+from fraud_detection.evaluation.account_ranking import DECAY_COLUMN_PREFIX
 from fraud_detection.evaluation.evasion import (
     best_response,
     best_response_summary,
@@ -949,12 +950,22 @@ def test_cli_shared_mule(tmp_path: Path) -> None:
     out = tmp_path / "evasion"
     args = ["--config", str(config), "--synthetic-rows", "30000", "--output", str(out)]
     strategy = ["--strategy", "shared-mule", "--thefts", "1", "4"]
-    assert cli.main(["evasion", *strategy, *args]) == 0
+    assert cli.main(["evasion", *strategy, "--decays", "0.5", *args]) == 0
     run = json.loads((out / "evasion_shared_mule_run.json").read_text())
-    assert run["settings"] == {"thefts": [1, 4]}
+    assert run["settings"] == {"thefts": [1, 4], "decays": [0.5]}
+    table = pd.read_csv(out / "evasion_shared_mule.csv", index_col=0)
+    by_decay = [f"{DECAY_COLUMN_PREFIX}{d}" for d in ("0", "0.5", "0.8")]
+    assert set(by_decay) <= set(table.columns)
+    pd.testing.assert_series_equal(
+        table[by_decay[0]], table["account_pr_auc_max"], check_names=False
+    )
+    pd.testing.assert_series_equal(
+        table[by_decay[2]], table["account_pr_auc_propagated"], check_names=False
+    )
     section = evasion_section(out)
     assert section is not None and "### Shared mule" in section
     assert "| thefts |" in section and "account_pr_auc_max" in section
+    assert by_decay[1] in section
 
 
 def _network(df: pd.DataFrame, n_thefts: int, n_hops: int):

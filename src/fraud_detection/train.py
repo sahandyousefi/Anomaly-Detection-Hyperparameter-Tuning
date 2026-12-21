@@ -98,6 +98,7 @@ from fraud_detection.data.versioning import data_fingerprint
 from fraud_detection.evaluation.account_ranking import (
     account_ranking_intervals,
     account_ranking_report,
+    decay_grid,
 )
 from fraud_detection.evaluation.audit_sampling import audit_report
 from fraud_detection.evaluation.bounded_waiting import compare_waiting_bounds
@@ -834,6 +835,14 @@ def _account_ranking(
         fold, scores, target, time_column=config.data.time_column
     )
     evaluation = config.evaluation
+    if report is not None and evaluation.account_decays is not None:
+        grid = decay_grid(
+            fold, scores, evaluation.account_decays, target, config.data.time_column
+        )
+        report["decay_grid"] = {
+            f"{decay:g}": {key: float(value) for key, value in row.items()}
+            for decay, row in grid.iterrows()
+        }
     if report is None or evaluation.bootstrap_resamples == 0:
         return report
     intervals = account_ranking_intervals(
