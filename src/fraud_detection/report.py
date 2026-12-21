@@ -212,6 +212,7 @@ EVASION_AUGMENTATION: dict[str, str] = {
     "evasion_augmentation": "Evasion-augmented training",
     "evasion_augmentation_grid": "Generalisation grid of the augmentation",
     "routing_augmentation": "Training with routed copies",
+    "routing_best_response": "Best response over routings",
     "iterated_response": "Iterated best response",
 }
 # Columns of the evasion tables that identify a row rather than measure it

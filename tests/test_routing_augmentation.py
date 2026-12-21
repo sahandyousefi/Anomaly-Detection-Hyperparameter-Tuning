@@ -2,6 +2,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 import yaml
@@ -22,11 +23,13 @@ from fraud_detection.features.build import build_features
 from fraud_detection.report import evasion_section
 from fraud_detection.routing_augmentation import (
     INDEX_NAMES,
+    RESPONSE_INDEX,
     ROUTING_MODELS,
     Routing,
     RoutingGrid,
     default_grid,
     routing_from_config,
+    with_unrouted,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -177,3 +180,79 @@ def test_cli_writes_outputs_for_the_report(tmp_path: Path) -> None:
     section = evasion_section(out)
     assert section is not None and "### Training with routed copies" in section
     assert "| test_thefts | test_hops | test_steps | test_chains | model |" in section
+
+
+@pytest.fixture(scope="module")
+def response_output(log, config):
+    grid = RoutingGrid(thefts=(1, 3), hops=(1,), steps=(2,), chains=(1,))
+    return routing_from_config(
+        log, config, Routing(thefts=3, hops=1, steps=2), grid, best_response=True
+    )
+
+
+def test_best_response_budget_includes_the_unrouted_log(response_output):
+    assert with_unrouted(RoutingGrid((3,), (2,), (3,), (2,))) == RoutingGrid(
+        (3,), (0, 2), (1, 3), (1, 2)
+    )
+    table = response_output.table
+    assert len(table) == 2 * 4 * len(ROUTING_MODELS)
+    assert set(table.index.get_level_values("test_hops")) == {0, 1}
+
+
+def test_best_response_is_at_most_any_single_routing(response_output):
+    response, choices = response_output.response, response_output.choices
+    assert tuple(response.index.names) == RESPONSE_INDEX
+    assert len(response) == 2 * len(ROUTING_MODELS)
+    totals = choices.groupby(level=["test_thefts", "model"])[
+        ["events", "detected_events"]
+    ].sum()
+    pd.testing.assert_series_equal(
+        totals["detected_events"],
+        response["detected_events"],
+        check_names=False,
+        check_dtype=False,
+    )
+    assert (choices.loc[choices["hidden"], "detected_events"] == 0).all()
+    hidden = choices.groupby(level=["test_thefts", "model"])["hidden"].sum()
+    assert (hidden == response["hidden_groups"]).all()
+    # Every routing of the budget is one candidate of each group
+    for (q, model), row in response.iterrows():
+        rows = response_output.table.xs((q, model), level=["test_thefts", "model"])
+        assert row["event_recall"] <= rows["event_recall"].max() + 1e-12
+    single = response.xs(1, level="test_thefts")
+    assert (single["groups"] == single["events"]).all()
+
+
+def test_best_response_differences_follow_the_reference(response_output):
+    response = response_output.response
+    for q in (1, 3):
+        rows = response.xs(q, level="test_thefts")
+        assert np.isnan(rows.loc["reference", "recall_difference"])
+        for model in ("routed", "routed_weighted"):
+            gap = (
+                rows.loc[model, "event_recall"] - rows.loc["reference", "event_recall"]
+            )
+            assert rows.loc[model, "recall_difference"] == pytest.approx(gap)
+            assert rows.loc[model, "lower"] <= rows.loc[model, "upper"]
+
+
+def test_cli_writes_the_best_response(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    raw["evaluation"]["bootstrap_resamples"] = 0
+    path = tmp_path / "experiment.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(path), "--synthetic-rows", "30000", "--output", str(out)]
+    options = ["--thefts", "4", "--hops", "1", "--grid-thefts", "4"]
+    options += ["--grid-hops", "1", "--grid-steps", "1", "--best-response"]
+    assert cli.main(["routing-augmentation", *options, *args]) == 0
+    run = json.loads((out / "routing_best_response_run.json").read_text())
+    assert run["best_response"] is True
+    assert run["grid"]["test_hops"] == [0, 1]
+    response = pd.read_csv(out / "routing_best_response.csv", index_col=[0, 1])
+    assert len(response) == len(ROUTING_MODELS)
+    groups = pd.read_csv(out / "routing_best_response_groups.csv")
+    assert set(groups["hops"]) <= {0, 1}
+    section = evasion_section(out)
+    assert section is not None and "### Best response over routings" in section

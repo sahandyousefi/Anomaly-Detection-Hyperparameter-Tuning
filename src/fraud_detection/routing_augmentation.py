@@ -20,14 +20,31 @@ training fold and the edits of the test fold use different intermediate
 accounts, so a gain does not come from account names or histories shared by
 the two.
 
+With ``--best-response``, the routings :math:`(k', s', r')` of the grid form
+the budget of the organiser of each group of :math:`q'` thefts, and every group
+takes the routing that exposes the fewest of its thefts, the cheapest first
+(:func:`~fraud_detection.evaluation.evasion.best_routing_response`). The
+unrouted setting :math:`k' = 0`, :math:`s' = 1`, :math:`r' = 1` is added to the
+grid. The group recall and the event recall under this choice are reported per
+:math:`q'` and model, and the event recall of each augmented model is compared
+with the reference under their own best responses, with the same paired block
+bootstrap. The organiser responds to each model separately, so the comparison
+asks whether the copies raise the recall that remains after the adversary has
+adapted to the model in use.
+
 Written to the output directory: ``routing_augmentation.csv`` and ``.md`` with
-one row per test setting and model, and ``routing_augmentation_run.json``.
+one row per test setting and model, and ``routing_augmentation_run.json``. The
+best response adds ``routing_best_response.csv`` and ``.md`` with one row per
+:math:`q'` and model, and ``routing_best_response_groups.csv`` with the routing
+chosen for every group.
 
 Usage::
 
     fraud-detection routing-augmentation --thefts 4 --hops 2 --steps 3
     fraud-detection routing-augmentation --thefts 4 --hops 1 --chains 2 \
         --grid-hops 0 1 2 --grid-chains 1 2
+    fraud-detection routing-augmentation --thefts 4 --hops 2 --steps 3 \
+        --grid-thefts 4 --grid-hops 0 1 2 --grid-steps 1 3 --best-response
 """
 
 from __future__ import annotations
@@ -48,15 +65,21 @@ from fraud_detection.data.split import TimeSplit
 from fraud_detection.evaluate import markdown_table
 from fraud_detection.evaluation.augmentation import routed_copies
 from fraud_detection.evaluation.evasion import (
+    RoutingResponse,
+    best_routing_response,
     fraud_transfers_in,
     route_through_network,
+    routing_response_summary,
     spread_parts,
+    theft_groups,
 )
 from fraud_detection.evasion_augmentation import (
     REFERENCE,
     FeatureBuilder,
+    FittedModels,
+    detect_on_log,
     fit_with_copies,
-    score_test_log,
+    recall_difference_row,
 )
 from fraud_detection.train import DEFAULT_CONFIG, load_dataset
 
@@ -65,6 +88,15 @@ logger = logging.getLogger(__name__)
 ROUTED_MODELS: tuple[str, str] = ("routed", "routed_weighted")
 ROUTING_MODELS: tuple[str, ...] = (REFERENCE, *ROUTED_MODELS)
 INDEX_NAMES = ("test_thefts", "test_hops", "test_steps", "test_chains", "model")
+RESPONSE_INDEX = ("test_thefts", "model")
+RESPONSE_COLUMNS = (
+    "groups",
+    "hidden_groups",
+    "group_recall",
+    "events",
+    "detected_events",
+    "event_recall",
+)
 
 
 @dataclass(frozen=True)
@@ -117,6 +149,16 @@ def default_grid(routing: Routing) -> RoutingGrid:
     )
 
 
+def with_unrouted(grid: RoutingGrid) -> RoutingGrid:
+    """Grid with :math:`k' = 0`, :math:`s' = 1`, and :math:`r' = 1` added."""
+    return replace(
+        grid,
+        hops=tuple(sorted({0, *grid.hops})),
+        steps=tuple(sorted({1, *grid.steps})),
+        chains=tuple(sorted({1, *grid.chains})),
+    )
+
+
 @dataclass(frozen=True)
 class RoutingOutput:
     """Comparison of the models fitted with and without routed copies.
@@ -129,11 +171,20 @@ class RoutingOutput:
         Validation threshold of each model.
     copies
         Number of rows added to the training fold.
+    response
+        With the best response, one row per :math:`q'` and model with the
+        group and event recall under the best routing and, for the augmented
+        models, the recall difference from the reference; ``None`` otherwise.
+    choices
+        With the best response, the routing, events, and detected events of
+        every group, indexed by :math:`q'`, model, and group.
     """
 
     table: pd.DataFrame
     thresholds: dict[str, float]
     copies: int
+    response: pd.DataFrame | None = None
+    choices: pd.DataFrame | None = None
 
 
 def routing_from_config(
@@ -141,6 +192,7 @@ def routing_from_config(
     config: Config,
     routing: Routing | None = None,
     grid: RoutingGrid | None = None,
+    best_response: bool = False,
 ) -> RoutingOutput:
     """Fit with and without routed copies and score a grid of routed test logs.
 
@@ -156,6 +208,9 @@ def routing_from_config(
         Network of the training copies.
     grid
         Test settings; :func:`default_grid` of ``routing`` when ``None``.
+    best_response
+        Also compute the best routing of every group against each model, with
+        the grid, extended by :func:`with_unrouted`, as the budget.
 
     Returns
     -------
@@ -166,6 +221,8 @@ def routing_from_config(
     """
     routing = routing or Routing()
     grid = grid or default_grid(routing)
+    if best_response:
+        grid = with_unrouted(grid)
     target, time_column = config.data.target, config.data.time_column
 
     def make_copies(
@@ -188,14 +245,85 @@ def routing_from_config(
     first_step = fitted.bounds.test_start
     transfers = fraud_transfers_in(df, fitted.bounds, target, time_column)
     rows = {}
+    detections: dict[tuple[int, str], dict[tuple[int, int, int], pd.Series]] = {}
     for q, k, s, r in product(grid.thefts, grid.hops, grid.steps, grid.chains):
         routed = route_through_network(df, transfers, q, k, target, time_column, r)
         edited = spread_parts(routed, s, first_step, time_column)
-        for name, row in score_test_log(df, fitted, edited, config).items():
+        per_model, detected = detect_on_log(df, fitted, edited, config)
+        for name, row in per_model.items():
             rows[(q, k, s, r, name)] = row
+            if best_response:
+                detections.setdefault((q, name), {})[(k, s, r)] = detected[name]
     table = pd.DataFrame.from_dict(rows, orient="index")
     table.index.names = list(INDEX_NAMES)
-    return RoutingOutput(table, fitted.thresholds, fitted.copies[ROUTED_MODELS[0]])
+    output = RoutingOutput(table, fitted.thresholds, fitted.copies[ROUTED_MODELS[0]])
+    if not best_response:
+        return output
+    response, choices = _best_responses(
+        df, fitted, transfers, grid.thefts, detections, config
+    )
+    return replace(output, response=response, choices=choices)
+
+
+def _detection_frame(by_routing: dict[tuple[int, int, int], pd.Series]) -> pd.DataFrame:
+    ids = pd.Index([], dtype="int64")
+    for series in by_routing.values():
+        ids = ids.union(series.index)
+    frame = pd.DataFrame(
+        {key: s.reindex(ids, fill_value=False) for key, s in by_routing.items()}
+    )
+    frame.columns = pd.Index(list(by_routing), tupleize_cols=False)
+    return frame.astype(bool)
+
+
+def _best_responses(
+    df: pd.DataFrame,
+    fitted: FittedModels,
+    transfers: pd.Index,
+    thefts: tuple[int, ...],
+    detections: dict[tuple[int, str], dict[tuple[int, int, int], pd.Series]],
+    config: Config,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    rows: dict[tuple[int, str], dict[str, float]] = {}
+    choices = []
+    for q in thefts:
+        groups = theft_groups(df, transfers, q, fitted.events, config.data.time_column)
+        responses: dict[str, RoutingResponse] = {}
+        for name in fitted.models:
+            frame = _detection_frame(detections[(q, name)])
+            responses[name] = best_routing_response(frame, groups)
+            summary = routing_response_summary(responses[name])
+            rows[(q, name)] = {c: summary[c] for c in RESPONSE_COLUMNS}
+            chosen = responses[name].groups
+            k, s, r = zip(*chosen["routing"], strict=True) if len(chosen) else ((),) * 3
+            choices.append(
+                pd.DataFrame(
+                    {
+                        "test_thefts": q,
+                        "model": name,
+                        "group": chosen.index,
+                        "hops": k,
+                        "steps": s,
+                        "chains": r,
+                        "events": chosen["events"].to_numpy(),
+                        "detected_events": chosen["detected_events"].to_numpy(),
+                        "hidden": chosen["hidden"].to_numpy(),
+                    }
+                )
+            )
+        reference = responses[REFERENCE].detected
+        for name in ROUTED_MODELS:
+            rows[(q, name)].update(
+                recall_difference_row(
+                    responses[name].detected, reference, fitted.event_steps, config
+                )
+            )
+    response = pd.DataFrame.from_dict(rows, orient="index")
+    response.index.names = list(RESPONSE_INDEX)
+    groups_table = pd.concat(choices, ignore_index=True).set_index(
+        ["test_thefts", "model", "group"]
+    )
+    return response, groups_table
 
 
 def save_routing(
@@ -216,6 +344,13 @@ def save_routing(
     }
     output.table.to_csv(paths["csv"])
     paths["markdown"].write_text(markdown_table(output.table))
+    if output.response is not None and output.choices is not None:
+        paths["response_csv"] = output_dir / "routing_best_response.csv"
+        paths["response_markdown"] = output_dir / "routing_best_response.md"
+        paths["groups"] = output_dir / "routing_best_response_groups.csv"
+        output.response.to_csv(paths["response_csv"])
+        paths["response_markdown"].write_text(markdown_table(output.response))
+        output.choices.to_csv(paths["groups"])
     run = {
         "package_version": __version__,
         "synthetic_data": synthetic,
@@ -228,8 +363,17 @@ def save_routing(
         "training_copies": output.copies,
         "bootstrap_resamples": config.evaluation.bootstrap_resamples,
         "confidence_level": config.evaluation.confidence_level,
+        "best_response": output.response is not None,
     }
     paths["run"].write_text(json.dumps(run, indent=2) + "\n")
+    if output.response is not None:
+        response_run = {
+            **run,
+            "cost_order": "accounts r k, then chains r, then steps s",
+        }
+        (output_dir / "routing_best_response_run.json").write_text(
+            json.dumps(response_run, indent=2) + "\n"
+        )
     return paths
 
 
@@ -274,6 +418,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             help=f"Test grid: {text} (default: {neutral} and --{name}).",
         )
     parser.add_argument(
+        "--best-response",
+        action="store_true",
+        help="Also give every group of test thefts the routing of the grid that"
+        " exposes the fewest thefts, against each model.",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -303,8 +453,10 @@ def run_from_args(args: argparse.Namespace) -> int:
         config = replace(config, model=load_model_override(args.params))
     routing = Routing(**{name: getattr(args, name) for name in _OPTIONS})
     grid = _grid(args, routing)
+    if args.best_response:
+        grid = with_unrouted(grid)
     df = load_dataset(config, args.synthetic_rows)
-    output = routing_from_config(df, config, routing, grid)
+    output = routing_from_config(df, config, routing, grid, args.best_response)
     target = args.output or config.paths.artifacts / "evasion"
     paths = save_routing(
         output, config, target, routing, grid, args.synthetic_rows is not None
@@ -317,4 +469,13 @@ def run_from_args(args: argparse.Namespace) -> int:
         ),
         paths["markdown"],
     )
+    if output.response is not None:
+        logger.info(
+            "Event recall under the best routing: %s; table in %s",
+            ", ".join(
+                "/".join(map(str, key)) + f" {v:.3f}"
+                for key, v in output.response["event_recall"].items()
+            ),
+            paths["response_markdown"],
+        )
     return 0

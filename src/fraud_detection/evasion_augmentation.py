@@ -175,9 +175,15 @@ def _test_rows(
     return table.loc[test], source[test]
 
 
-def _recall_difference(
+def recall_difference_row(
     detected: pd.Series, reference: pd.Series, event_steps: pd.Series, config: Config
 ) -> dict[str, float]:
+    """Event recall difference from the reference, with its bootstrap interval.
+
+    The two detection series must hold the same events in the same order. The
+    interval is a paired block bootstrap over the steps of the events, skipped
+    when ``evaluation.bootstrap_resamples`` is zero.
+    """
     resamples = config.evaluation.bootstrap_resamples
     if resamples == 0:
         return {"recall_difference": float(detected.mean() - reference.mean())}
@@ -205,7 +211,7 @@ def _compare_on_log(
     features: list[str],
     target: str,
     config: Config,
-) -> dict[str, dict[str, float]]:
+) -> tuple[dict[str, dict[str, float]], dict[str, pd.Series]]:
     y = fold[target].to_numpy()
     rows: dict[str, dict[str, float]] = {}
     detected = {}
@@ -222,11 +228,11 @@ def _compare_on_log(
     for name in models:
         if name != REFERENCE:
             rows[name].update(
-                _recall_difference(
+                recall_difference_row(
                     detected[name], detected[REFERENCE], event_steps, config
                 )
             )
-    return rows
+    return rows, detected
 
 
 FeatureBuilder = Callable[[pd.DataFrame], pd.DataFrame]
@@ -405,6 +411,22 @@ def score_test_log(
     dict
         Events, alerts, PR-AUC, and event recall per model, with the recall
         difference from the reference for the augmented ones.
+    """
+    rows, _ = detect_on_log(df, fitted, perturbed, config)
+    return rows
+
+
+def detect_on_log(
+    df: pd.DataFrame,
+    fitted: FittedModels,
+    perturbed: PerturbedLog | None,
+    config: Config,
+) -> tuple[dict[str, dict[str, float]], dict[str, pd.Series]]:
+    """Rows of :func:`score_test_log` and the detection of every event per model.
+
+    The detections are those of
+    :func:`~fraud_detection.evaluation.events.detected_events`, indexed by the
+    events with a row in the test fold of the log.
     """
     time_column = config.data.time_column
     if perturbed is None:
