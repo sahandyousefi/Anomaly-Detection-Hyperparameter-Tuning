@@ -1,8 +1,11 @@
 import numpy as np
 import pytest
 
+from fraud_detection.evaluation.joint_policy import compare_joint_policy
 from fraud_detection.evaluation.queue_sensitivity import (
+    JOINT_SENSITIVITY_COLUMNS,
     SENSITIVITY_COLUMNS,
+    joint_policy_sensitivity,
     queue_threshold_sensitivity,
 )
 from fraud_detection.evaluation.queue_threshold import (
@@ -97,3 +100,61 @@ def test_invalid_inputs_rejected() -> None:
     )
     with pytest.raises(ValueError, match="same review orders"):
         queue_threshold_sensitivity(fold, other, [1], [0.1], COSTS)
+
+
+WAITS = [0, 3]
+
+
+@pytest.fixture(scope="module")
+def joint_grid():
+    return joint_policy_sensitivity(
+        _fold(0), _fold(1), CAPACITIES, DELAY_COSTS, COSTS, WAITS
+    )
+
+
+def test_joint_grid_has_one_row_per_cell(joint_grid) -> None:
+    assert joint_grid.columns.tolist() == list(JOINT_SENSITIVITY_COLUMNS)
+    cells = joint_grid[["capacity", "amount_step_cost"]]
+    assert len(cells.drop_duplicates()) == len(joint_grid) == 3 * 4
+    assert set(joint_grid["order"]) <= {"arrival", "expected_loss"}
+    np.testing.assert_allclose(
+        joint_grid["test_difference"],
+        joint_grid["test_total_cost"] - joint_grid["reference_test_total_cost"],
+    )
+
+
+def test_joint_cell_matches_the_single_comparison(joint_grid) -> None:
+    cell = joint_grid[
+        (joint_grid["capacity"] == 2) & (joint_grid["amount_step_cost"] == 0.5)
+    ].iloc[0]
+    single = compare_joint_policy(_fold(0), _fold(1), 2, COSTS, WAITS, 0)
+    policies = single["policies"].set_index(["policy", "fold"])
+    joint = policies.loc[("joint", "test")]
+    assert (cell["order"], cell["max_wait"]) == (joint["order"], joint["max_wait"])
+    assert cell["test_total_cost"] == pytest.approx(joint["total_cost"])
+    assert cell["test_difference"] == pytest.approx(
+        single["test_difference"]["estimate"]
+    )
+
+
+def test_joint_validation_cost_bounds(joint_grid) -> None:
+    # The reference pair is a candidate, so the choice never costs more there
+    assert (
+        joint_grid["validation_total_cost"]
+        <= joint_grid["reference_validation_total_cost"] + 1e-9
+    ).all()
+    for _, rows in joint_grid.groupby("capacity"):
+        assert rows["validation_total_cost"].is_monotonic_increasing
+    for _, rows in joint_grid.groupby("amount_step_cost"):
+        assert rows["validation_total_cost"].is_monotonic_decreasing
+
+
+def test_joint_grid_needs_the_arrival_order() -> None:
+    fold = _fold(0)
+    other = ReviewFold(
+        fold.y_true, fold.y_score, fold.steps, fold.amount, {"arrival": 0.0}
+    )
+    with pytest.raises(ValueError, match="order of arrival"):
+        joint_policy_sensitivity(other, other, [1], [0.1], COSTS)
+    with pytest.raises(ValueError, match="at least one value"):
+        joint_policy_sensitivity(fold, fold, [1], [], COSTS)

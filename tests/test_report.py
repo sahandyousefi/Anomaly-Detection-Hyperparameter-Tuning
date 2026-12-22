@@ -6,7 +6,10 @@ import pytest
 import yaml
 
 from fraud_detection import cli
-from fraud_detection.evaluation.queue_sensitivity import SENSITIVITY_COLUMNS
+from fraud_detection.evaluation.queue_sensitivity import (
+    JOINT_SENSITIVITY_COLUMNS,
+    SENSITIVITY_COLUMNS,
+)
 from fraud_detection.evaluation.queue_threshold import QUEUE_COST_METRICS
 from fraud_detection.report import (
     REVIEW_ORDER_ROWS,
@@ -279,6 +282,17 @@ def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) 
     assert "The chosen order is score (max wait 6)" in report
     assert "changes by -2, with a block bootstrap interval of [-3, 1]" in report
     assert "| score (max wait 6) | 0.4 | 5 | 6 |" in report
+    assert "for each budget `capacity` and delay cost" not in report
+    cell = dict.fromkeys(JOINT_SENSITIVITY_COLUMNS, 1.0)
+    metrics["capacity"]["joint_sensitivity"] = [
+        {**cell, "order": "score", "max_wait": None, "test_difference": -4.0},
+        {**cell, "order": "expected_loss", "max_wait": 6, "capacity": 5.0},
+    ]
+    (tmp_path / "metrics.json").write_text(json.dumps(metrics))
+    report = build_report(tmp_path)
+    assert "for each budget `capacity` and delay cost" in report
+    assert "| score | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | -4 |" in report
+    assert "| expected_loss, wait 6 | 5 |" in report
 
 
 def _retraining_outputs(directory: Path) -> Path:

@@ -93,11 +93,23 @@ class ReviewPolicy:
     max_wait: int | None = None
 
 
+def candidate_pairs(
+    fold: ReviewFold, max_waits: Sequence[int] = ()
+) -> list[tuple[str, int | None]]:
+    """Review orders and maximum waits in the order of the tie-break."""
+    pairs: list[tuple[str, int | None]] = []
+    for order, priority in fold.priorities.items():
+        waits = [] if priority is None else sorted(set(max_waits), reverse=True)
+        pairs += [(order, max_wait) for max_wait in (None, *waits)]
+    return pairs
+
+
 def policy_candidates(
     validation: ReviewFold,
     capacity: int | ArrayLike,
     costs: ReviewCosts,
     max_waits: Sequence[int] = (),
+    summaries: dict[tuple[str, int | None], dict] | None = None,
 ) -> pd.DataFrame:
     """Best threshold for every review order and maximum wait.
 
@@ -113,6 +125,10 @@ def policy_candidates(
         Non-negative maximum waits in steps. The absence of a bound is always
         a candidate, and a bound is not applied to the arrival order, on which
         it has no effect.
+    summaries
+        Queue summaries of ``validation`` by order and maximum wait, read and
+        extended in place, so that calls that differ only in the unit costs
+        share their queue simulations.
 
     Returns
     -------
@@ -121,13 +137,14 @@ def policy_candidates(
         bound), ``threshold``, and ``total_cost`` on validation.
     """
     rows = []
-    for order, priority in validation.priorities.items():
-        waits = [] if priority is None else sorted(set(max_waits), reverse=True)
-        for max_wait in (None, *waits):
-            chosen = select_queue_threshold(
-                validation, capacity, costs, order, max_wait=max_wait
-            )
-            rows.append((order, max_wait, chosen.threshold, chosen.total_cost))
+    for order, max_wait in candidate_pairs(validation, max_waits):
+        queues = (
+            None if summaries is None else summaries.setdefault((order, max_wait), {})
+        )
+        chosen = select_queue_threshold(
+            validation, capacity, costs, order, queues, max_wait
+        )
+        rows.append((order, max_wait, chosen.threshold, chosen.total_cost))
     table = pd.DataFrame(rows, columns=["order", "max_wait", "threshold", "total_cost"])
     # An integer column would turn the absent bound into NaN
     table["max_wait"] = pd.Series([row[1] for row in rows], dtype="object")
@@ -281,6 +298,7 @@ __all__ = [
     "JOINT",
     "REFERENCE",
     "ReviewPolicy",
+    "candidate_pairs",
     "compare_joint_policy",
     "policy_candidates",
     "step_costs",

@@ -38,7 +38,7 @@ the cost-optimal threshold compared with one that counts the review delay at
 ``evaluation.review_delay_cost``, the latter also over the delay costs and
 budgets of ``evaluation.review_delay_cost_grid`` and
 ``evaluation.review_capacity_grid``, and a threshold, review order, and maximum
-wait chosen together under the same cost), the
+wait chosen together under the same cost, also repeated over those grids), the
 label-free EM estimate of the test fraud rate next to the observed rate in
 ``metrics.json`` (``prior_shift``), ``threshold_adaptation.csv`` with the
 test cost of the fixed validation threshold against the Bayes rule adapted to
@@ -129,7 +129,10 @@ from fraud_detection.evaluation.metrics import (
 )
 from fraud_detection.evaluation.new_accounts import new_account_report
 from fraud_detection.evaluation.prior_shift import calibrated_prior_shift
-from fraud_detection.evaluation.queue_sensitivity import queue_threshold_sensitivity
+from fraud_detection.evaluation.queue_sensitivity import (
+    joint_policy_sensitivity,
+    queue_threshold_sensitivity,
+)
 from fraud_detection.evaluation.queue_threshold import (
     ReviewCosts,
     ReviewFold,
@@ -492,11 +495,23 @@ def _queue_thresholds(
             costs,
         )
         tables["queue_sensitivity"] = grid.to_dict("records")
+    validation, test = (
+        replace(fold, priorities={**fold.priorities, SCORE: fold.y_score})
+        for fold in (validation, test)
+    )
+    if delay_costs or capacities:
+        joint_grid = joint_policy_sensitivity(
+            validation,
+            test,
+            [capacity, *capacities],
+            [costs.amount_step, *delay_costs],
+            costs,
+            evaluation.review_max_waits or (),
+        )
+        tables["joint_sensitivity"] = joint_grid.to_dict("records")
     joint = compare_joint_policy(
-        *(
-            replace(fold, priorities={**fold.priorities, SCORE: fold.y_score})
-            for fold in (validation, test)
-        ),
+        validation,
+        test,
         capacity,
         costs,
         evaluation.review_max_waits or (),

@@ -43,7 +43,10 @@ from fraud_detection.evaluation.account_ranking import (
     AGGREGATIONS,
     DECAY_COLUMN_PREFIX,
 )
-from fraud_detection.evaluation.queue_sensitivity import SENSITIVITY_COLUMNS
+from fraud_detection.evaluation.queue_sensitivity import (
+    JOINT_SENSITIVITY_COLUMNS,
+    SENSITIVITY_COLUMNS,
+)
 from fraud_detection.evaluation.queue_threshold import QUEUE_COST_METRICS
 from fraud_detection.evaluation.retraining import DRIFT, STATIC
 from fraud_detection.monitoring.drift import SCORE_COLUMN
@@ -341,6 +344,8 @@ def capacity_section(capacity: dict[str, Any]) -> str:
         section += "\n" + queue_sensitivity_section(capacity["queue_sensitivity"])
     if capacity.get("joint_policy"):
         section += "\n" + joint_policy_section(capacity["joint_policy"])
+    if capacity.get("joint_sensitivity"):
+        section += "\n" + joint_sensitivity_section(capacity["joint_sensitivity"])
     return section
 
 
@@ -462,6 +467,27 @@ def joint_policy_section(joint: dict[str, Any]) -> str:
         "Best threshold on validation for each order and maximum wait:\n\n"
         f"{markdown_table(candidates.astype(float))}"
     )
+
+
+def joint_sensitivity_section(rows: list[dict[str, Any]]) -> str:
+    """Joint review policy chosen again for every budget and delay cost."""
+    table = pd.DataFrame(rows)
+    table["policy"] = [
+        row["order"]
+        + ("" if row.get("max_wait") is None else f", wait {row['max_wait']}")
+        for row in rows
+    ]
+    numeric = [c for c in JOINT_SENSITIVITY_COLUMNS if c not in ("order", "max_wait")]
+    table = table.set_index("policy")[numeric]
+    intro = (
+        "Threshold, order, and maximum wait chosen together on validation for "
+        "each budget `capacity` and delay cost `amount_step_cost`, against the "
+        "cost-optimal threshold worked first in, first out under the same "
+        "budget and delay cost. `test_difference` is the test cost of the chosen "
+        "policy minus that of the reference; a negative value in every row "
+        "means the gain does not rest on the assumed budget and delay cost.\n\n"
+    )
+    return intro + markdown_table(table.astype(float))
 
 
 def profile_section(profiles: list[dict[str, Any]]) -> str:
