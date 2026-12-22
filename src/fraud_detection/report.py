@@ -659,7 +659,37 @@ def account_ranking_section(ranking: dict[str, Any]) -> str:
     body = note + "\n".join(lines) + "\n"
     if ranking.get("decay_grid"):
         body += "\n" + _decay_grid_section(ranking["decay_grid"])
+    if ranking.get("warm_start"):
+        body += "\n" + _warm_start_section(ranking["warm_start"])
     return body
+
+
+def _warm_start_section(grid: dict[str, dict[str, float]]) -> str:
+    lines = [
+        "Propagated score with a cold start and with the suspicion of the "
+        "validation fold carried into the test fold, discounted by the decay "
+        "at the boundary. Carried counts are test candidates that start with "
+        "positive suspicion.\n",
+        "| Decay | Cold PR-AUC | Warm PR-AUC | Difference | Cold R-precision "
+        "| Warm R-precision | Carried accounts | Carried mules |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for decay, values in grid.items():
+        cells = [decay]
+        cells += [
+            _format_value(values[key])
+            for key in (
+                "cold_pr_auc",
+                "warm_pr_auc",
+                "pr_auc_difference",
+                "cold_r_precision",
+                "warm_r_precision",
+            )
+        ]
+        cells += [str(int(values["carried_accounts"]))]
+        cells += [str(int(values["carried_mules"]))]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
 
 
 def _decay_grid_section(grid: dict[str, dict[str, float]]) -> str:

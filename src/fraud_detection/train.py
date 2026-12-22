@@ -55,7 +55,9 @@ account-level PR-AUC of receiving accounts ranked by their aggregated
 transaction scores in ``metrics.json`` (``account_ranking``, with block
 bootstrap intervals over the step of each account's first received transfer
 and the paired difference of each aggregation from the maximum when
-``evaluation.bootstrap_resamples`` is positive), ``figures/`` with the test
+``evaluation.bootstrap_resamples`` is positive, and the propagated score with
+suspicion carried from the validation fold against the cold start), ``figures/``
+with the test
 precision-recall curve at the chosen threshold and the test reliability
 diagram, and ``artifact/``, a
 self-contained scoring artifact with a versioned feature schema (see
@@ -99,6 +101,7 @@ from fraud_detection.evaluation.account_ranking import (
     account_ranking_intervals,
     account_ranking_report,
     decay_grid,
+    warm_start_grid,
 )
 from fraud_detection.evaluation.audit_sampling import audit_report
 from fraud_detection.evaluation.bounded_waiting import compare_waiting_bounds
@@ -802,7 +805,9 @@ def run_training(df: pd.DataFrame, config: Config) -> TrainingResult:
         cost_curve=cost_summary,
         audit=_audit(folds.y_test, test_scores, choice.threshold, config),
         event_level=_event_level(split.test, test_scores, choice.threshold, config),
-        account_ranking=_account_ranking(split.test, test_scores, config),
+        account_ranking=_account_ranking(
+            split.test, test_scores, config, split.validation, validation_scores
+        ),
         new_accounts=new_account_report(
             split.test,
             split.train,
@@ -827,22 +832,39 @@ _RANKING_INTERVAL_KEYS = {
 }
 
 
+def _table_by_decay(table: pd.DataFrame) -> dict[str, dict[str, float]]:
+    return {
+        f"{decay:g}": {key: float(value) for key, value in row.items()}
+        for decay, row in table.iterrows()
+    }
+
+
 def _account_ranking(
-    fold: pd.DataFrame, scores: np.ndarray, config: Config
+    fold: pd.DataFrame,
+    scores: np.ndarray,
+    config: Config,
+    previous: pd.DataFrame,
+    previous_scores: np.ndarray,
 ) -> dict[str, Any] | None:
     target = config.data.target
-    report = account_ranking_report(
-        fold, scores, target, time_column=config.data.time_column
-    )
+    time_column = config.data.time_column
+    report = account_ranking_report(fold, scores, target, time_column=time_column)
     evaluation = config.evaluation
     if report is not None and evaluation.account_decays is not None:
-        grid = decay_grid(
-            fold, scores, evaluation.account_decays, target, config.data.time_column
+        grid = decay_grid(fold, scores, evaluation.account_decays, target, time_column)
+        report["decay_grid"] = _table_by_decay(grid)
+    if report is not None:
+        # The validation fold precedes the test fold and is scored by the same model
+        warm = warm_start_grid(
+            previous,
+            previous_scores,
+            fold,
+            scores,
+            evaluation.account_decays or (),
+            target,
+            time_column,
         )
-        report["decay_grid"] = {
-            f"{decay:g}": {key: float(value) for key, value in row.items()}
-            for decay, row in grid.iterrows()
-        }
+        report["warm_start"] = _table_by_decay(warm)
     if report is None or evaluation.bootstrap_resamples == 0:
         return report
     intervals = account_ranking_intervals(

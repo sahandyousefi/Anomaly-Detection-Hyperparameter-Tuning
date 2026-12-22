@@ -10,12 +10,14 @@ from fraud_detection.evaluation.account_ranking import (
     account_ranking_intervals,
     account_ranking_report,
     account_scores,
+    carried_suspicion,
     decay_grid,
     decay_values,
     first_transfer_steps,
     mule_labels,
     r_precision,
     transfer_suspicion,
+    warm_start_grid,
 )
 from fraud_detection.evaluation.metrics import pr_auc
 
@@ -304,3 +306,58 @@ def test_a_higher_decay_lifts_the_end_of_a_chain():
     assert grid.loc[0.0, "r_precision"] == pytest.approx(0.5)
     assert grid.loc[0.2, "r_precision"] == pytest.approx(0.5)
     assert grid.loc[0.8, "r_precision"] == pytest.approx(1.0)
+
+
+def test_carried_suspicion_reaches_an_account_funded_before_the_fold():
+    previous = pd.DataFrame(
+        [
+            _timed("TRANSFER", "V1", "I1", 1, 1),
+            _timed("TRANSFER", "C2", "A1", 1),
+        ]
+    )
+    fold = pd.DataFrame(
+        [
+            _timed("TRANSFER", "I1", "M1", 5, 1),
+            _timed("CASH_OUT", "M1", "C9", 5, 1),
+            _timed("TRANSFER", "C3", "A2", 5),
+        ]
+    )
+    carried = carried_suspicion(previous, np.array([0.9, 0.2]), decay=0.5)
+    # The boundary counts as one hop
+    assert carried.to_dict() == pytest.approx({"A1": 0.1, "I1": 0.45})
+    scores = np.array([0.1, 0.4, 0.3])
+    cold = transfer_suspicion(fold, scores, decay=0.5)
+    warm = transfer_suspicion(fold, scores, decay=0.5, initial=carried)
+    assert cold["M1"] == pytest.approx(0.1)
+    assert warm["M1"] == pytest.approx(0.5 * 0.45)
+    assert warm["A2"] == pytest.approx(cold["A2"])
+
+
+def test_initial_suspicion_validation(fold):
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        transfer_suspicion(fold, SCORES, initial=pd.Series({"C1": 1.5}))
+    with pytest.raises(ValueError, match="one value per account"):
+        transfer_suspicion(
+            fold, SCORES, initial=pd.Series([0.1, 0.2], index=["C1", "C1"])
+        )
+
+
+def test_warm_start_grid_on_consecutive_folds(scored_log):
+    df, scores = scored_log
+    early = (df["step"] < 20).to_numpy()
+    previous, fold = df[early], df[~early].reset_index(drop=True)
+    grid = warm_start_grid(previous, scores[early], fold, scores[~early], (0.5,))
+    assert list(grid.index) == [0.0, 0.5, 0.8]
+    cold = decay_grid(fold, scores[~early], (0.5,))
+    np.testing.assert_allclose(grid["cold_pr_auc"], cold["pr_auc"])
+    # A decay of 0 carries nothing and keeps the maximum
+    assert grid.loc[0.0, "carried_accounts"] == 0
+    assert grid.loc[0.0, "pr_auc_difference"] == pytest.approx(0.0)
+    assert grid.loc[0.8, "carried_accounts"] >= grid.loc[0.8, "carried_mules"]
+    np.testing.assert_allclose(
+        grid["pr_auc_difference"], grid["warm_pr_auc"] - grid["cold_pr_auc"]
+    )
+    assert (
+        warm_start_grid(previous, scores[early], fold.assign(isFraud=0), scores[~early])
+        is None
+    )

@@ -110,6 +110,12 @@ def test_run_training_on_synthetic_log(config_path: Path) -> None:
     assert ranking["decay_grid"]["0"]["pr_auc"] == pytest.approx(
         ranking["max"]["pr_auc"]
     )
+    warm = ranking["warm_start"]
+    assert list(warm) == list(ranking["decay_grid"])
+    # Nothing is carried at a decay of 0, so both starts give the maximum
+    assert warm["0"]["warm_pr_auc"] == pytest.approx(ranking["max"]["pr_auc"])
+    assert warm["0"]["carried_accounts"] == 0
+    assert warm["0.8"]["cold_pr_auc"] == pytest.approx(ranking["propagated"]["pr_auc"])
     assert ranking["mean"]["difference_lower"] <= ranking["mean"]["difference_upper"]
     groups = result.new_accounts
     cells = result.segments.set_index(["dimension", "segment"])

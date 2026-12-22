@@ -63,9 +63,26 @@ computed at the end of the fold, which equals :math:`S^{\max}_a` for
 paid by a falsely flagged one inherits part of its suspicion, so the
 comparison with :math:`S^{\max}` on unedited logs measures this cost and the
 comparison on routed logs measures the gain. Only transfers propagate, since
-the funds of a cash-out leave the accounts of the log, and only rows of the
-fold are used, so an account funded before the fold starts holds no
-suspicion from that funding.
+the funds of a cash-out leave the accounts of the log. With a cold start only
+rows of the fold are used, so an account funded before the fold starts holds
+no suspicion from that funding.
+
+A warm start carries the suspicion left by the preceding fold, scored by the
+same model, across the boundary. With :math:`u^{\mathrm{prev}}_a` the
+suspicion of account :math:`a` at the end of the preceding fold, the
+propagation on the evaluated fold starts from
+
+.. math::
+
+    u_a \leftarrow \gamma \, u^{\mathrm{prev}}_a,
+
+so the boundary counts as one hop. With this discount :math:`\gamma = 0`
+still gives :math:`S^{\max}`, and the suspicion an account received before
+the fold enters its score at the weight of a downstream account rather than
+at the weight of its own rows (:func:`carried_suspicion`,
+:func:`warm_start_grid`). Mule labels remain those of the evaluated fold, so
+an account that received a fraudulent transfer only before the fold is a
+legitimate candidate, and the warm start pays for its carried suspicion.
 
 Each ranking is evaluated with account-level average precision (PR-AUC) and
 with R-precision, the precision among the :math:`M` highest-ranked accounts
@@ -152,12 +169,24 @@ def _participation(
     return pd.concat([receiving, sending], ignore_index=True)
 
 
+def _initial_suspicion(initial: pd.Series | None, names: pd.Index) -> np.ndarray:
+    if initial is None:
+        return np.zeros(len(names))
+    values = initial.to_numpy(dtype="float64")
+    if np.isnan(values).any() or ((values < 0) | (values > 1)).any():
+        raise ValueError("Initial suspicion must be in [0, 1].")
+    if not initial.index.is_unique:
+        raise ValueError("Initial suspicion needs one value per account.")
+    return initial.reindex(names).fillna(0.0).to_numpy(dtype="float64")
+
+
 def transfer_suspicion(
     fold: pd.DataFrame,
     scores: ArrayLike,
     decay: float = DEFAULT_DECAY,
     step_hops: int = DEFAULT_STEP_HOPS,
     time_column: str = "step",
+    initial: pd.Series | None = None,
 ) -> pd.Series:
     r"""Suspicion :math:`u_a` that each account receives along the transfers.
 
@@ -174,6 +203,10 @@ def transfer_suspicion(
         step, at least 1.
     time_column
         Step column. Without it, all rows are taken as one step.
+    initial
+        Suspicion held by accounts before the first step, in ``[0, 1]`` and
+        indexed by account name, typically from :func:`carried_suspicion`.
+        Accounts absent from it start at zero.
 
     Returns
     -------
@@ -206,7 +239,7 @@ def transfer_suspicion(
     )
     orig, dest = codes[: len(rows)], codes[len(rows) :]
     own = s[transfer]
-    held = np.zeros(len(names))
+    held = _initial_suspicion(initial, names)
     order = np.argsort(steps, kind="stable")
     bounds = np.flatnonzero(np.diff(steps[order])) + 1
     for block in np.split(order, bounds):
@@ -230,6 +263,7 @@ def account_scores(
     include_outgoing: bool = False,
     time_column: str = "step",
     decay: float = DEFAULT_DECAY,
+    initial: pd.Series | None = None,
 ) -> pd.Series:
     r"""Aggregate transaction scores into one score per account.
 
@@ -251,6 +285,9 @@ def account_scores(
         default hops.
     decay
         Decay :math:`\gamma` of the ``propagated`` aggregation.
+    initial
+        Starting suspicion of the ``propagated`` aggregation (warm start);
+        ``None`` starts every account at zero.
 
     Returns
     -------
@@ -270,7 +307,9 @@ def account_scores(
     rows = rows[rows["account"].isin(accounts)]
     grouped = rows.groupby("account")["s"]
     if aggregation == "propagated":
-        held = transfer_suspicion(fold, s, decay, time_column=time_column)
+        held = transfer_suspicion(
+            fold, s, decay, time_column=time_column, initial=initial
+        )
         top = grouped.max()
         result = np.fmax(top, held.reindex(top.index))
     elif aggregation == "max":
@@ -423,6 +462,116 @@ def decay_grid(
     return table
 
 
+def carried_suspicion(
+    previous: pd.DataFrame,
+    previous_scores: ArrayLike,
+    decay: float = DEFAULT_DECAY,
+    step_hops: int = DEFAULT_STEP_HOPS,
+    time_column: str = "step",
+) -> pd.Series:
+    r"""Suspicion carried from the preceding fold into the evaluated fold.
+
+    Parameters
+    ----------
+    previous
+        Transactions of the preceding fold in PaySim layout.
+    previous_scores
+        Scores of ``previous`` from the model that scores the evaluated fold,
+        in ``[0, 1]``.
+    decay
+        Decay :math:`\gamma`, applied within ``previous`` and once more at
+        the boundary.
+    step_hops
+        Hops within one step, as in :func:`transfer_suspicion`.
+    time_column
+        Step column.
+
+    Returns
+    -------
+    pandas.Series
+        :math:`\gamma \, u^{\mathrm{prev}}_a` indexed by every account that
+        receives a transfer in ``previous``, sorted.
+    """
+    held = transfer_suspicion(previous, previous_scores, decay, step_hops, time_column)
+    return (decay * held).rename("carried_suspicion")
+
+
+def warm_start_grid(
+    previous: pd.DataFrame,
+    previous_scores: ArrayLike,
+    fold: pd.DataFrame,
+    scores: ArrayLike,
+    decays: Sequence[float] = (),
+    target: str = "isFraud",
+    time_column: str = "step",
+) -> pd.DataFrame | None:
+    r"""Propagated account score with a cold and a warm start, per decay.
+
+    Parameters
+    ----------
+    previous
+        Transactions of the fold that precedes ``fold``.
+    previous_scores
+        Scores of ``previous`` from the same model, in ``[0, 1]``.
+    fold
+        Transactions of the evaluated fold, typically the test fold.
+    scores
+        Scores of ``fold``, in ``[0, 1]``.
+    decays
+        Decays :math:`\gamma`, completed by :func:`decay_values`.
+    target
+        Binary label column.
+    time_column
+        Step column.
+
+    Returns
+    -------
+    pandas.DataFrame or None
+        Indexed by ``decay``: ``cold_pr_auc``, ``warm_pr_auc``, their
+        ``pr_auc_difference`` (warm minus cold), ``cold_r_precision``,
+        ``warm_r_precision``, and the candidates (``carried_accounts``) and
+        mules (``carried_mules``) of ``fold`` that enter it with positive
+        suspicion. ``None`` when the candidates hold no mule or no legitimate
+        account.
+    """
+    labels = mule_labels(fold, target)
+    y = labels.to_numpy()
+    if y.sum() in (0, len(y)):
+        return None
+    rows = {}
+    for decay in decay_values(decays):
+        carried = carried_suspicion(
+            previous, previous_scores, decay, time_column=time_column
+        )
+        start = carried.reindex(labels.index).fillna(0.0).to_numpy() > 0
+        ranked = {
+            name: account_scores(
+                fold,
+                scores,
+                labels.index,
+                "propagated",
+                False,
+                time_column,
+                decay,
+                initial,
+            ).to_numpy()
+            for name, initial in (("cold", None), ("warm", carried))
+        }
+        cold, warm = pr_auc(y, ranked["cold"]), pr_auc(y, ranked["warm"])
+        rows[decay] = {
+            "cold_pr_auc": cold,
+            "warm_pr_auc": warm,
+            "pr_auc_difference": warm - cold,
+            "cold_r_precision": r_precision(y, ranked["cold"]),
+            "warm_r_precision": r_precision(y, ranked["warm"]),
+            "carried_accounts": int(start.sum()),
+            "carried_mules": int((start & (y == 1)).sum()),
+        }
+    table = pd.DataFrame.from_dict(rows, orient="index")
+    table.index.name = "decay"
+    return table
+
+
 def first_transfer_steps(
     fold: pd.DataFrame, accounts: pd.Index, time_column: str = "step"
 ) -> pd.Series:
@@ -535,10 +684,12 @@ __all__ = [
     "account_ranking_intervals",
     "account_ranking_report",
     "account_scores",
+    "carried_suspicion",
     "decay_grid",
     "decay_values",
     "first_transfer_steps",
     "mule_labels",
     "r_precision",
     "transfer_suspicion",
+    "warm_start_grid",
 ]
