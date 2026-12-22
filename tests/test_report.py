@@ -283,6 +283,24 @@ def test_capacity_section_rendered_when_recorded(outputs: Path, tmp_path: Path) 
     assert "changes by -2, with a block bootstrap interval of [-3, 1]" in report
     assert "| score (max wait 6) | 0.4 | 5 | 6 |" in report
     assert "for each budget `capacity` and delay cost" not in report
+    interval = {"estimate": -2.0, "lower": -5.0, "upper": 1.0, "std_error": 1.5}
+    metrics["capacity"]["joint_choice"] = {
+        "replicates": 40,
+        "choices": [
+            {"order": "score", "max_wait": 6, "share": 0.75, "observed": True},
+            {"order": "arrival", "max_wait": None, "share": 0.25, "observed": False},
+        ],
+        "test_difference": {
+            "validation": {**interval, "n_valid": 40},
+            "both": {**interval, "lower": -8.0, "n_valid": 40},
+        },
+    }
+    (tmp_path / "metrics.json").write_text(json.dumps(metrics))
+    report = build_report(tmp_path)
+    assert "chosen again on 40 block bootstrap resamples" in report
+    assert "| both | -2 | -8 | 1 | 1.5 | 40 |" in report
+    assert "| score, wait 6 (observed) | 0.75 |" in report
+    assert "| arrival | 0.25 |" in report
     cell = dict.fromkeys(JOINT_SENSITIVITY_COLUMNS, 1.0)
     metrics["capacity"]["joint_sensitivity"] = [
         {**cell, "order": "score", "max_wait": None, "test_difference": -4.0},

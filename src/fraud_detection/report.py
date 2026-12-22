@@ -344,6 +344,8 @@ def capacity_section(capacity: dict[str, Any]) -> str:
         section += "\n" + queue_sensitivity_section(capacity["queue_sensitivity"])
     if capacity.get("joint_policy"):
         section += "\n" + joint_policy_section(capacity["joint_policy"])
+    if capacity.get("joint_choice"):
+        section += "\n" + joint_choice_section(capacity["joint_choice"])
     if capacity.get("joint_sensitivity"):
         section += "\n" + joint_sensitivity_section(capacity["joint_sensitivity"])
     return section
@@ -467,6 +469,37 @@ def joint_policy_section(joint: dict[str, Any]) -> str:
         "Best threshold on validation for each order and maximum wait:\n\n"
         f"{markdown_table(candidates.astype(float))}"
     )
+
+
+def joint_choice_section(choice: dict[str, Any]) -> str:
+    """Joint policy chosen again on resampled validation days."""
+    intervals = pd.DataFrame(choice["test_difference"]).T
+    intervals.index.name = "source"
+    intervals = intervals[["estimate", "lower", "upper", "std_error", "n_valid"]]
+    shares = pd.DataFrame(
+        [
+            {
+                "policy": row["order"]
+                + ("" if row.get("max_wait") is None else f", wait {row['max_wait']}")
+                + (" (observed)" if row["observed"] else ""),
+                "share": row["share"],
+            }
+            for row in choice["choices"]
+        ]
+    )
+    text = (
+        f"The joint policy and the reference threshold chosen again on "
+        f"{choice['replicates']} block bootstrap resamples of the validation "
+        "days. `validation` is the variation of the choice on the observed test "
+        "fold; `both` adds an independent resample of the test days. The "
+        "estimate is the observed test cost difference of the joint policy from "
+        "the reference.\n\n"
+    )
+    body = text + markdown_table(intervals.astype(float))
+    if len(shares):
+        body += "\nShare of resamples choosing each order and maximum wait:\n\n"
+        body += markdown_table(shares.set_index("policy").astype(float))
+    return body
 
 
 def joint_sensitivity_section(rows: list[dict[str, Any]]) -> str:

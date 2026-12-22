@@ -198,6 +198,7 @@ def test_save_artifacts(config_path: Path, tmp_path: Path) -> None:
 def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
     raw = yaml.safe_load(config_path.read_text())
     raw["evaluation"]["review_capacity"] = 3
+    raw["evaluation"]["joint_choice_resamples"] = 20
     path = tmp_path / "capacity.yaml"
     path.write_text(yaml.safe_dump(raw))
     config = load_config(path)
@@ -260,6 +261,12 @@ def test_capacity_policy_recorded(config_path: Path, tmp_path: Path) -> None:
     )
     # The test fold spans fewer than two days
     assert joint["test_difference"]["n_valid"] == 0
+    choice = metrics["capacity"]["joint_choice"]
+    assert 0 < choice["replicates"] <= 20
+    assert sum(row["share"] for row in choice["choices"]) == pytest.approx(1.0)
+    assert choice["test_difference"]["validation"]["estimate"] == pytest.approx(
+        joint["test_difference"]["estimate"]
+    )
     configured = next(row for row in joint_grid if row["amount_step_cost"] == 1e-6)
     assert configured["test_difference"] == pytest.approx(
         joint["test_difference"]["estimate"]

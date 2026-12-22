@@ -272,3 +272,11 @@ def test_account_decays_become_floats(raw_config: dict) -> None:
     assert config_from_dict(raw).evaluation.account_decays == (0.0, 0.5)
     raw["evaluation"]["account_decays"] = None
     assert config_from_dict(raw).evaluation.account_decays is None
+
+
+@pytest.mark.parametrize("value", [-1, 1.5, True, "10"])
+def test_joint_choice_resamples_validated(raw_config: dict, value: object) -> None:
+    raw = deepcopy(raw_config)
+    raw["evaluation"]["joint_choice_resamples"] = value
+    with pytest.raises(ConfigError, match="joint_choice_resamples"):
+        config_from_dict(raw)

@@ -96,6 +96,9 @@ evaluation:
   # configured values are always part of the grid; null adds no others.
   review_delay_cost_grid: [1.0e-7, 1.0e-5]
   review_capacity_grid: null
+  # Block bootstrap resamples of the validation days on which the joint review
+  # policy (threshold, order, maximum wait) is chosen again; 0 disables it.
+  joint_choice_resamples: 200
   # Decays at which the account score propagated along transfers is also
   # evaluated, next to 0 (the maximum) and the default of 0.8. The values are
   # assumed; null evaluates the default only.

@@ -184,6 +184,12 @@ class EvaluationConfig:
     ``audit_target_half_width``, when set, treats that audit as a pilot and
     also reports the audit size that would give a recall interval of this
     half-width.
+    ``joint_choice_resamples``, which applies only when ``review_delay_cost``
+    takes effect, is the number of block bootstrap resamples of the validation
+    fold on which the joint review policy is chosen again, so that the
+    interval of its test cost difference includes the variation of the choice
+    (see :mod:`fraud_detection.evaluation.joint_policy_choice`); zero disables
+    it.
     ``account_decays``, when set, lists decays in [0, 1) at which the
     propagated account score is also evaluated, next to 0 (the maximum) and
     the default decay (see :mod:`fraud_detection.evaluation.account_ranking`).
@@ -209,6 +215,7 @@ class EvaluationConfig:
     audit_sample_size: int | None = None
     audit_strata: int = 4
     audit_target_half_width: float | None = None
+    joint_choice_resamples: int = 0
     account_decays: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
@@ -239,6 +246,12 @@ class EvaluationConfig:
         self._check_integer_list("review_capacity_grid", "positive", 1)
         self._check_delay_cost_grid()
         self._check_account_decays()
+        if (
+            isinstance(self.joint_choice_resamples, bool)
+            or not isinstance(self.joint_choice_resamples, int)
+            or self.joint_choice_resamples < 0
+        ):
+            raise ConfigError("joint_choice_resamples must be a non-negative integer.")
         if self.review_delay_cost is not None and not _is_positive_number(
             self.review_delay_cost
         ):
