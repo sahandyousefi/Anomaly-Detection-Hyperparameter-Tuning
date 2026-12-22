@@ -13,9 +13,11 @@ from fraud_detection.data.split import compute_step_boundaries, time_split
 from fraud_detection.data.synthetic import generate_paysim_like
 from fraud_detection.evaluation.account_ranking import DECAY_COLUMN_PREFIX
 from fraud_detection.evaluation.evasion import (
+    MULE_PREFIX,
     best_response,
     best_response_summary,
     cash_out_delays,
+    chain_lengths,
     delay_cash_outs,
     dirichlet_shares,
     evaluate_with_detections,
@@ -1290,3 +1292,83 @@ def test_cli_concentration_recorded(tmp_path: Path) -> None:
     assert set(run["truncated_spreads"]) == {"2,1,1,2,0.5", "2,1,1,2,inf"}
     section = evasion_section(out)
     assert "| thefts | hops | steps | chains | concentration |" in section
+
+
+def _chain_hops(routed) -> pd.Series:
+    log = routed.log.assign(source=routed.source, chain=routed.chain)
+    receivers = log[log["nameDest"].str.startswith(MULE_PREFIX)]
+    return receivers.groupby(["source", "chain"]).size()
+
+
+def test_chain_lengths_are_drawn_per_chain():
+    chains = pd.Series(["a", "b", "a", "c", "b"], index=[10, 11, 12, 13, 14])
+    fixed = chain_lengths(chains, 2)
+    assert fixed.tolist() == [2] * 5
+    drawn = chain_lengths(chains, 1, 3, seed=7)
+    assert drawn.index.equals(chains.index)
+    assert drawn.between(1, 4).all()
+    assert drawn[10] == drawn[12] and drawn[11] == drawn[14]
+    pd.testing.assert_series_equal(drawn, chain_lengths(chains, 1, 3, seed=7))
+
+
+def test_network_with_unequal_chain_lengths(log):
+    transfers = log.index[(log["isFraud"] == 1) & (log["type"] == "TRANSFER")]
+    equal = route_through_network(log, transfers, 3, 1, n_chains=3)
+    unequal = route_through_network(log, transfers, 3, 1, n_chains=3, hop_spread=2)
+    hops = _chain_hops(unequal)
+    assert hops.between(1, 3).all() and hops.nunique() > 1
+    assert (_chain_hops(equal) == 1).all()
+    # The thefts of a group share every chain, so they share its length too
+    names = unequal.log.assign(source=unequal.source, chain=unequal.chain)
+    first = names[names["nameDest"].str.startswith(MULE_PREFIX)]
+    first = first.groupby(["source", "chain"])["nameDest"].first()
+    lengths = hops.groupby(first.to_numpy()).nunique()
+    assert (lengths == 1).all()
+    # Spreads leave the amount of every part and the receiving account unchanged
+    for routed in (equal, unequal):
+        logged = routed.log.assign(source=routed.source)
+        last = logged[logged["source"].isin(transfers)].groupby("source").tail(1)
+        assert last["nameDest"].isin(log.loc[transfers, "nameDest"]).all()
+    pd.testing.assert_series_equal(
+        unequal.log.assign(source=unequal.source, chain=unequal.chain)
+        .groupby(["source", "chain"])["amount"]
+        .first(),
+        equal.log.assign(source=equal.source, chain=equal.chain)
+        .groupby(["source", "chain"])["amount"]
+        .first(),
+    )
+    with pytest.raises(ValueError, match="hop_spread"):
+        route_through_network(log, transfers, 3, 1, hop_spread=-1)
+
+
+def test_mule_network_strategy_crosses_the_hop_spreads(log):
+    config = load_config(REPO_ROOT / "configs" / "default.yaml")
+    config = replace(config, model=replace(config.model, params=PARAMS))
+    arguments = (log, config, "mule-network", (2,), None, (2,), None, (1,), (2,))
+    table = evasion_from_config(*arguments, None, (0, 2)).table
+    assert table.index.names[-1] == "hop_spread"
+    assert table.index.tolist() == [(2, 1, 2, 2, 0), (2, 1, 2, 2, 2)]
+    assert (
+        table.loc[(2, 1, 2, 2, 2), "fraud_rows"]
+        > table.loc[(2, 1, 2, 2, 0), "fraud_rows"]
+    )
+    equal = evasion_from_config(*arguments).table
+    pd.testing.assert_series_equal(
+        table.loc[(2, 1, 2, 2, 0)], equal.loc[(2, 1, 2, 2)], check_names=False
+    )
+
+
+def test_cli_hop_spread_recorded(tmp_path: Path) -> None:
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "default.yaml").read_text())
+    raw["model"]["params"] = PARAMS
+    config = tmp_path / "experiment.yaml"
+    config.write_text(yaml.safe_dump(raw))
+    out = tmp_path / "evasion"
+    args = ["--config", str(config), "--synthetic-rows", "20000", "--output", str(out)]
+    grid = ["--thefts", "2", "--hops", "1", "--steps", "2", "--chains", "2"]
+    grid += ["--hop-spread", "0", "1"]
+    assert cli.main(["evasion", "--strategy", "mule-network", *grid, *args]) == 0
+    run = json.loads((out / "evasion_mule_network_run.json").read_text())
+    assert run["settings"]["hop_spread"] == [0, 1]
+    section = evasion_section(out)
+    assert "| thefts | hops | steps | chains | hop_spread |" in section

@@ -129,6 +129,17 @@ Mule network
     splits, and for small :math:`\alpha` one chain carries almost the whole
     amount and the others serve as decoys. Every part is at least 0.01.
 
+    Chains of equal length are a pattern as well: every part of a theft
+    arrives at :math:`M` after the same number of hops. With a spread
+    :math:`d`, the number of intermediate accounts of each chain of a network
+    is drawn uniformly from :math:`\{k, k + 1, \dots, k + d\}`, once per
+    chain, so all thefts of a group still share the accounts of a chain. The
+    expected cost is :math:`r (k + d / 2)` intermediate accounts per group,
+    and :math:`d = 0` gives chains of equal length. Parts that reach :math:`M`
+    over chains of different lengths are placed on different numbers of
+    steps when :math:`s` exceeds the shorter chain, since the steps of a chain
+    are capped at its number of hops.
+
 Best response
     The strategies above give every fraud event the same edit, which
     describes a fraudster with a fixed strategy. A fraudster who can probe
@@ -632,8 +643,9 @@ def route_through_network(
     n_chains: int = 1,
     concentration: float = np.inf,
     seed: int = 0,
+    hop_spread: int = 0,
 ) -> PerturbedLog:
-    """Route groups of thefts through shared chains to one receiving account.
+    r"""Route groups of thefts through shared chains to one receiving account.
 
     Parameters
     ----------
@@ -660,18 +672,24 @@ def route_through_network(
     seed
         Seed of the shares. With the same seed, a theft keeps its shares under
         every number of thefts and hops.
+    hop_spread
+        Spread :math:`d \ge 0` of the number of intermediate accounts: each
+        chain draws its length uniformly from :math:`\{k, \dots, k + d\}`
+        (see :func:`chain_lengths`).
 
     Returns
     -------
     PerturbedLog
-        Log with :math:`r (k + 1)` rows in place of each transfer, all in the
-        step of the transfer and ordered by chain, then hop. The intermediate
-        accounts are named after the first theft that uses the receiving
-        account. Pass the result to :func:`spread_parts` to place the hops of
-        every chain on consecutive steps.
+        Log with :math:`r (k + 1)` rows (more under a spread) in place of each
+        transfer, all in the step of the transfer and ordered by chain, then
+        hop. The intermediate accounts are named after the first theft that
+        uses the receiving account. Pass the result to :func:`spread_parts` to
+        place the hops of every chain on consecutive steps.
     """
     if n_chains < 1:
         raise ValueError("n_chains must be at least 1.")
+    if n_hops < 0 or hop_spread < 0:
+        raise ValueError("n_hops and hop_spread must be non-negative.")
     shared = share_receiving_accounts(df, transfers, n_thefts, target, time_column)
     log = shared.log.set_axis(shared.source)
     selected = log.loc[log.index.isin(pd.Index(transfers))]
@@ -689,10 +707,42 @@ def route_through_network(
         f"{label}P{j}" if j else label
         for label, j in zip(chains.loc[split.source[parts]], chain[parts], strict=True)
     ]
-    routed = route_through_mules(
-        split.log, parts, n_hops, pd.Series(names, index=parts, dtype=object)
-    )
+    names = pd.Series(names, index=parts, dtype=object)
+    lengths = chain_lengths(names, n_hops, hop_spread, seed)
+    routed = route_through_mules(split.log, parts, lengths, names)
     return PerturbedLog(routed.log, split.source[routed.source], chain[routed.source])
+
+
+def chain_lengths(
+    chains: pd.Series, n_hops: int, hop_spread: int = 0, seed: int = 0
+) -> pd.Series:
+    r"""Number of intermediate accounts of the chain of every routed part.
+
+    Parameters
+    ----------
+    chains
+        Name of the chain of every part; parts with the same name share their
+        accounts and therefore their length.
+    n_hops
+        Shortest length :math:`k`.
+    hop_spread
+        Spread :math:`d`; every chain draws its length uniformly from
+        :math:`\{k, \dots, k + d\}`.
+    seed
+        Seed of the draws, made per chain in order of first appearance.
+
+    Returns
+    -------
+    pandas.Series
+        Integer length indexed like ``chains``.
+    """
+    if hop_spread == 0:
+        return pd.Series(n_hops, index=chains.index, dtype="int64")
+    codes, unique = pd.factorize(chains)
+    # A generator of its own keeps the Dirichlet shares of the seed unchanged
+    rng = np.random.default_rng([seed, 1])
+    drawn = n_hops + rng.integers(0, hop_spread + 1, size=len(unique))
+    return pd.Series(drawn[codes], index=chains.index, dtype="int64")
 
 
 def paired_cash_outs(

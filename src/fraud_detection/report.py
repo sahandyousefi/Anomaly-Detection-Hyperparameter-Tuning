@@ -232,6 +232,7 @@ EVASION_INDEX = (
     "thefts",
     "chains",
     "concentration",
+    "hop_spread",
     "test_log",
     "test_parts",
     "test_steps",
