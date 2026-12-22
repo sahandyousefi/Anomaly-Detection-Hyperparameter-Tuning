@@ -192,7 +192,6 @@ Phase 20 prices the delay of the review queue at one assumed cost and chooses th
 
 The limitations recorded after Phase 21 leave several assumed settings without a measured effect. The propagated account score fixes the decay $\gamma$ and the hops within a step, and starts every account at zero suspicion at the beginning of the evaluated fold, so an account funded by a flagged transfer just before the test period is not traced. The sensitivity grid covers the queue-aware threshold but not the joint review policy, whose interval also leaves out the variation of its choice on validation. On the adversary side, the routing best response moves once against each model, and the networks use chains of equal length. This phase measures these settings, carries suspicion across the fold boundary, and lets the network organiser and the detector respond to each other.
 
-- [ ] Chains of unequal length, part 2: the spread $d$ as a setting of the routed copies of `routing-augmentation` and of its test routings
 - [ ] Iterated best response over routings: alternate the best routing of the training groups against the current model and a refit with copies routed as chosen, for $R$ rounds, with the probe cross-fitted as in the iterated best response, and report the test group and event recall under the best routing per round
 - [ ] `docs/methodology.md`, model card, and README sections on the Phase 22 additions, with their assumptions
 
@@ -371,3 +370,4 @@ Completed items are moved here with the date.
 - [x] 2026-12-22: Joint policy over the sensitivity grid: the joint choice of threshold, order, and maximum wait repeated for every $(\lambda, B)$ of the grid, with the test cost difference from $t^\ast$ worked first in, first out per cell
 - [x] 2026-12-22: Choice variation of the joint policy: block bootstrap of the validation steps for the choice of $(t, v, g)$, with the test cost of the policy chosen on each replicate, so that the interval includes the variation of the choice
 - [x] 2026-12-22: Chains of unequal length, part 1: the number of intermediate accounts of each chain of a split network drawn uniformly from $\{k, \dots, k + d\}$, once per chain, as a further setting `--hop-spread` of the `mule-network` strategy
+- [x] 2026-12-22: Chains of unequal length, part 2: the spread $d$ as a setting of the routed copies of `routing-augmentation` and of its test routings

@@ -27,6 +27,7 @@ from fraud_detection.routing_augmentation import (
     ROUTING_MODELS,
     Routing,
     RoutingGrid,
+    _grid,
     default_grid,
     routing_from_config,
     with_unrouted,
@@ -153,6 +154,10 @@ def test_default_grid_and_validation():
         RoutingGrid((1,), (-1,), (1,), (1,))
     with pytest.raises(ValueError, match="thefts"):
         RoutingGrid((), (0,), (1,), (1,))
+    with pytest.raises(ValueError, match="hop_spreads"):
+        RoutingGrid((1,), (0,), (1,), (1,), (-1,))
+    spread = default_grid(Routing(thefts=4, hops=1, hop_spread=2))
+    assert spread.hop_spreads == (0, 2)
 
 
 def test_cli_writes_outputs_for_the_report(tmp_path: Path) -> None:
@@ -168,12 +173,19 @@ def test_cli_writes_outputs_for_the_report(tmp_path: Path) -> None:
     assert cli.main(["routing-augmentation", *options, *args]) == 0
     run = json.loads((out / "routing_augmentation_run.json").read_text())
     assert run["synthetic_data"] is True
-    assert run["settings"] == {"thefts": 4, "hops": 1, "steps": 2, "chains": 1}
+    assert run["settings"] == {
+        "thefts": 4,
+        "hops": 1,
+        "steps": 2,
+        "chains": 1,
+        "hop_spread": 0,
+    }
     assert run["grid"] == {
         "test_thefts": [1, 4],
         "test_hops": [0, 1],
         "test_steps": [2],
         "test_chains": [1, 2],
+        "test_hop_spreads": [0],
     }
     table = pd.read_csv(out / "routing_augmentation.csv", index_col=[0, 1, 2, 3, 4])
     assert len(table) == 8 * len(ROUTING_MODELS)
@@ -256,3 +268,43 @@ def test_cli_writes_the_best_response(tmp_path: Path) -> None:
     assert set(groups["hops"]) <= {0, 1}
     section = evasion_section(out)
     assert section is not None and "### Best response over routings" in section
+
+
+def test_copies_with_unequal_chains_keep_the_weight_of_one_row(log, setup):
+    split, build, transfers = setup
+    copies = routed_copies(log, split, build, 3, 1, 2, n_chains=2, hop_spread=2)
+    hops = copies[copies["type"].astype(str) == "TRANSFER"]
+    weights = copy_row_weights(split, copies)
+    added = weights.loc[weights.index.difference(split.train.index)]
+    cash_outs = len(copies) - len(hops)
+    # Hop rows add one theft each, whatever the lengths of its chains
+    assert added.sum() == pytest.approx(len(transfers) + cash_outs)
+    assert hops[COPY_PARTS].between(4, 8).all()
+    assert hops[COPY_PARTS].nunique() > 1
+
+
+def test_grid_with_spreads_adds_a_level(log, config, output):
+    grid = RoutingGrid((3,), (1,), (2,), (1,), (0, 2))
+    spread = routing_from_config(log, config, Routing(thefts=3, hops=1, steps=2), grid)
+    table = spread.table
+    assert "test_hop_spread" in table.index.names
+    assert len(table) == 2 * len(ROUTING_MODELS)
+    # Without a spread the test log and the reference model are those of the
+    # grid without the level
+    equal = table.xs(0, level="test_hop_spread").xs("reference", level="model")
+    before = output.table.xs("reference", level="model").loc[(3, 1, 2, 1)]
+    assert equal["event_recall"].iloc[0] == pytest.approx(before["event_recall"])
+    with pytest.raises(ValueError, match="best-response"):
+        routing_from_config(log, config, Routing(), grid, best_response=True)
+
+
+def test_cli_parses_the_spreads():
+    args = cli.build_parser().parse_args(
+        ["routing-augmentation", "--hops", "1", "--hop-spread", "2"]
+    )
+    routing = Routing(hops=1, hop_spread=args.hop_spread)
+    assert _grid(args, routing).hop_spreads == (0, 2)
+    args = cli.build_parser().parse_args(
+        ["routing-augmentation", "--grid-hop-spread", "1", "3"]
+    )
+    assert _grid(args, Routing()).hop_spreads == (1, 3)

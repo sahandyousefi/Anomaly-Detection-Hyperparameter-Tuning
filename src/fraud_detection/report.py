@@ -240,6 +240,7 @@ EVASION_INDEX = (
     "test_thefts",
     "test_hops",
     "test_chains",
+    "test_hop_spread",
     "model",
     "round",
 )

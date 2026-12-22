@@ -15,7 +15,11 @@ augmented model is compared with the reference over the same events with a
 paired block bootstrap, as in :mod:`fraud_detection.evasion_augmentation`. By
 default the grid crosses the training values with :math:`q' = 1`,
 :math:`k' = 0`, :math:`s' = 1`, and :math:`r' = 1`, so it holds the unedited test
-log, the training setting, and the settings in between. The copies of the
+log, the training setting, and the settings in between. With a spread
+:math:`d`, each chain of the copies draws its number of intermediate accounts
+from :math:`k` to :math:`k + d`, and the test grid crosses the spreads
+:math:`d'` as a further index level ``test_hop_spread``. The best response
+keeps chains of equal length. The copies of the
 training fold and the edits of the test fold use different intermediate
 accounts, so a gain does not come from account names or histories shared by
 the two.
@@ -45,6 +49,8 @@ Usage::
         --grid-hops 0 1 2 --grid-chains 1 2
     fraud-detection routing-augmentation --thefts 4 --hops 2 --steps 3 \
         --grid-thefts 4 --grid-hops 0 1 2 --grid-steps 1 3 --best-response
+    fraud-detection routing-augmentation --thefts 4 --hops 1 --chains 2 \
+        --hop-spread 2 --grid-hop-spread 0 2
 """
 
 from __future__ import annotations
@@ -113,26 +119,35 @@ class Routing:
         Consecutive steps :math:`s` the hops of a chain occupy.
     chains
         Parallel chains :math:`r` per network.
+    hop_spread
+        Spread :math:`d` of the chain lengths: each chain draws its number of
+        intermediate accounts uniformly from :math:`k` to :math:`k + d`.
     """
 
     thefts: int = 4
     hops: int = 2
     steps: int = 3
     chains: int = 1
+    hop_spread: int = 0
 
 
 @dataclass(frozen=True)
 class RoutingGrid:
-    """Values of :math:`q'`, :math:`k'`, :math:`s'`, and :math:`r'` to cross."""
+    """Values of :math:`q'`, :math:`k'`, :math:`s'`, :math:`r'`, and :math:`d'`.
+
+    The spreads :math:`d'` of the chain lengths add the index level
+    ``test_hop_spread`` when they hold a value other than 0.
+    """
 
     thefts: tuple[int, ...]
     hops: tuple[int, ...]
     steps: tuple[int, ...]
     chains: tuple[int, ...]
+    hop_spreads: tuple[int, ...] = (0,)
 
     def __post_init__(self) -> None:
         for name, values in asdict(self).items():
-            minimum = 0 if name == "hops" else 1
+            minimum = 0 if name in ("hops", "hop_spreads") else 1
             if not values or min(values) < minimum:
                 raise ValueError(
                     f"Test {name} must be given and be at least {minimum}."
@@ -146,7 +161,13 @@ def default_grid(routing: Routing) -> RoutingGrid:
         hops=tuple(sorted({0, routing.hops})),
         steps=tuple(sorted({1, routing.steps})),
         chains=tuple(sorted({1, routing.chains})),
+        hop_spreads=tuple(sorted({0, routing.hop_spread})),
     )
+
+
+def spread_level(grid: RoutingGrid) -> bool:
+    """Whether the results carry the ``test_hop_spread`` index level."""
+    return grid.hop_spreads != (0,)
 
 
 def with_unrouted(grid: RoutingGrid) -> RoutingGrid:
@@ -166,7 +187,8 @@ class RoutingOutput:
     Attributes
     ----------
     table
-        One row per test setting and model, indexed by :data:`INDEX_NAMES`.
+        One row per test setting and model, indexed by :data:`INDEX_NAMES`,
+        with ``test_hop_spread`` before ``model`` when the grid has spreads.
     thresholds
         Validation threshold of each model.
     copies
@@ -221,6 +243,8 @@ def routing_from_config(
     """
     routing = routing or Routing()
     grid = grid or default_grid(routing)
+    if best_response and spread_level(grid):
+        raise ValueError("The best-response budget has no spread of chain lengths.")
     if best_response:
         grid = with_unrouted(grid)
     target, time_column = config.data.target, config.data.time_column
@@ -238,6 +262,7 @@ def routing_from_config(
             routing.chains,
             target,
             time_column,
+            routing.hop_spread,
         )
         return {ROUTED_MODELS: copies}
 
@@ -246,16 +271,23 @@ def routing_from_config(
     transfers = fraud_transfers_in(df, fitted.bounds, target, time_column)
     rows = {}
     detections: dict[tuple[int, str], dict[tuple[int, int, int], pd.Series]] = {}
-    for q, k, s, r in product(grid.thefts, grid.hops, grid.steps, grid.chains):
-        routed = route_through_network(df, transfers, q, k, target, time_column, r)
+    with_spread = spread_level(grid)
+    settings = product(
+        grid.thefts, grid.hops, grid.steps, grid.chains, grid.hop_spreads
+    )
+    for q, k, s, r, d in settings:
+        routed = route_through_network(
+            df, transfers, q, k, target, time_column, r, hop_spread=d
+        )
         edited = spread_parts(routed, s, first_step, time_column)
         per_model, detected = detect_on_log(df, fitted, edited, config)
         for name, row in per_model.items():
-            rows[(q, k, s, r, name)] = row
+            key = (q, k, s, r, d) if with_spread else (q, k, s, r)
+            rows[(*key, name)] = row
             if best_response:
                 detections.setdefault((q, name), {})[(k, s, r)] = detected[name]
     table = pd.DataFrame.from_dict(rows, orient="index")
-    table.index.names = list(INDEX_NAMES)
+    table.index.names = list(_index_names(with_spread))
     output = RoutingOutput(table, fitted.thresholds, fitted.copies[ROUTED_MODELS[0]])
     if not best_response:
         return output
@@ -263,6 +295,12 @@ def routing_from_config(
         df, fitted, transfers, grid.thefts, detections, config
     )
     return replace(output, response=response, choices=choices)
+
+
+def _index_names(with_spread: bool) -> tuple[str, ...]:
+    if not with_spread:
+        return INDEX_NAMES
+    return (*INDEX_NAMES[:-1], "test_hop_spread", INDEX_NAMES[-1])
 
 
 def _detection_frame(by_routing: dict[tuple[int, int, int], pd.Series]) -> pd.DataFrame:
@@ -418,6 +456,22 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
             help=f"Test grid: {text} (default: {neutral} and --{name}).",
         )
     parser.add_argument(
+        "--hop-spread",
+        type=int,
+        default=0,
+        metavar="D",
+        help="Training copies: spread of the chain lengths, each chain drawing"
+        " from K to K + D intermediate accounts (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--grid-hop-spread",
+        type=int,
+        nargs="+",
+        default=None,
+        metavar="D",
+        help="Test grid: spreads of the chain lengths (default: 0 and --hop-spread).",
+    )
+    parser.add_argument(
         "--best-response",
         action="store_true",
         help="Also give every group of test thefts the routing of the grid that"
@@ -443,6 +497,8 @@ def _grid(args: argparse.Namespace, routing: Routing) -> RoutingGrid:
         name: getattr(args, f"grid_{name}") for name in _OPTIONS
     }
     chosen = {name: tuple(v) for name, v in given.items() if v is not None}
+    if args.grid_hop_spread is not None:
+        chosen["hop_spreads"] = tuple(args.grid_hop_spread)
     return replace(default_grid(routing), **chosen)
 
 
@@ -451,7 +507,10 @@ def run_from_args(args: argparse.Namespace) -> int:
     config = load_config(args.config)
     if args.params is not None:
         config = replace(config, model=load_model_override(args.params))
-    routing = Routing(**{name: getattr(args, name) for name in _OPTIONS})
+    routing = Routing(
+        **{name: getattr(args, name) for name in _OPTIONS},
+        hop_spread=args.hop_spread,
+    )
     grid = _grid(args, routing)
     if args.best_response:
         grid = with_unrouted(grid)

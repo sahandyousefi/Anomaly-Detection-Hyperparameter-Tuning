@@ -50,7 +50,9 @@ al. (2017), applied to the fraud edit instead of the simulator.
 chains of :math:`k` intermediate accounts to one receiving account, with the
 hops on :math:`s` steps. Every hop of a theft becomes a positive row, so a
 theft adds :math:`r (k + 1)` rows, each weighted :math:`1 / (r (k + 1))` by
-:func:`copy_row_weights`. The cash-outs that change their originating account
+:func:`copy_row_weights`. With a spread :math:`d`, every chain draws its length
+from :math:`k` to :math:`k + d`, and the weight is one over the number of hops
+of the theft. The cash-outs that change their originating account
 are added as well, with weight 1, because they now leave an account with
 earlier inflows. The groups are formed from training thefts only, so no copy
 shares an intermediate account with an edited test log.
@@ -359,6 +361,7 @@ def routed_copies(
     n_chains: int = 1,
     target: str = "isFraud",
     time_column: str = "step",
+    hop_spread: int = 0,
 ) -> pd.DataFrame:
     """Feature rows of the training-fold thefts routed through mule networks.
 
@@ -372,23 +375,34 @@ def routed_copies(
         :func:`~fraud_detection.evaluation.evasion.route_through_network`.
     n_steps
         Number of consecutive steps the hops of a chain occupy, at least 1.
+    hop_spread
+        Spread :math:`d` of the chain lengths, as for
+        :func:`~fraud_detection.evaluation.evasion.route_through_network`.
 
     Returns
     -------
     pandas.DataFrame
         One row per hop and per cash-out with a new originating account, in
-        the layout of :func:`evasion_copies`, with :math:`r (k + 1)` in
+        the layout of :func:`evasion_copies`, with the number of hops of the
+        theft (:math:`r (k + 1)` for chains of equal length) in
         :data:`COPY_PARTS` for a hop and 1 for a cash-out. With
         :math:`k = 0` and :math:`r = 1`, transfers that keep their receiving
         account are left out, since their copy would equal the original.
     """
-    if n_thefts == 1 and n_hops == 0 and n_chains == 1:
+    if n_thefts == 1 and n_hops == 0 and n_chains == 1 and hop_spread == 0:
         raise ValueError("The routing must change the transfers for copies to differ.")
     transfers = _training_transfers(df, split, target, time_column)
     bounds = split.boundaries
     routed = spread_parts(
         route_through_network(
-            df, transfers, n_thefts, n_hops, target, time_column, n_chains
+            df,
+            transfers,
+            n_thefts,
+            n_hops,
+            target,
+            time_column,
+            n_chains,
+            hop_spread=hop_spread,
         ),
         n_steps,
         bounds.train_start,
